@@ -33,6 +33,30 @@ solve:
 The proxy is the one place both directions pass through, so that is where the
 guardrails go.
 
+## Safety approach
+
+The model is not asked to behave; its calls are checked where they leave the
+client, by code the model cannot talk its way past.
+
+- **Unauthorized actions are refused before they reach a server.** Policy rules
+  decide per tool, per argument and, over HTTP with OAuth, per caller.
+  Argument detectors catch credential paths, path traversal, internal-network
+  URLs and shell metacharacters even when no rule names them.
+- **Irreversible actions wait for a person.** `require_approval` holds a call,
+  for example anything a server marks `destructiveHint`, until a human answers
+  at the client or through a signed webhook. Silence, a timeout (unless you
+  configure otherwise) or a client that cannot ask all mean no.
+- **Runaway actions run out of budget.** Session, daily and per-caller caps
+  stop a loop before its four-thousandth export, and daily caps survive a
+  restart.
+- **Instructions planted in tool output lose their authority.** Results and
+  tool definitions are scanned and fenced as untrusted data, secrets are
+  redacted, and a tool that changes its definition between starts is flagged.
+- **Failure means refusal.** A regex timeout, a broken budget store, a
+  missing `decision:` or an audit log that cannot be written stops calls
+  instead of letting them through. Every call, including refused ones, is
+  recorded.
+
 ## Features
 
 ### Control what the agent can do
@@ -359,6 +383,39 @@ CI runs all three on Linux, macOS and Windows, plus `dotnet format`, `ruff`,
 **100% line and branch** by [`scripts/coverage.sh`](scripts/coverage.sh) as a
 ratchet. [`scripts/preflight.sh`](scripts/preflight.sh) runs the same pipeline
 locally.
+
+## Limitations
+
+A guardrail proxy narrows what an agent can do; it does not make an agent or a
+server trustworthy. The main gaps, all covered in detail in the
+[threat model](docs/threat-model.md#not-defended--known-gaps):
+
+- **Injection scanning is heuristic.** It matches the shape of English
+  injection phrases. A paraphrase, another language, Base64, look-alike Unicode
+  characters or a payload split across content blocks gets through, and images
+  are not scanned. By default a match is fenced rather than removed, so whether
+  the warning wins is up to the model.
+- **Default allow.** With no matching rule a call goes through; a catch-all
+  `deny` at the end of the policy is how to change that. Rules that rely on
+  annotations trust the server, which can mark a delete tool read-only.
+- **Argument detectors read literal values.** They do not resolve DNS, undo
+  shell quoting or globs, or know how a server decodes its input, and by
+  default they only audit.
+- **Approval is only as good as the client and the person.** A client set to
+  auto-accept turns every approval into an allow, and the approver sees a
+  truncated summary of the arguments.
+- **The proxy gates calls, not servers.** A downstream server runs with your
+  user's files and network unless it is in a container, and even then it
+  shares the host kernel. Pins detect a changed tool definition, not changed
+  server behaviour, and trust whatever a server served on first use.
+- **Coarse identity outside OAuth.** Over stdio there is no caller identity;
+  over HTTP without OAuth there is one shared bearer token and no TLS. OAuth
+  tokens are validated, not introspected, so a revoked token works until it
+  expires.
+- **The audit log has no tamper evidence,** and secret redaction only catches
+  secrets in shapes it knows.
+- **Pre-1.0.** No published releases yet, configuration is read once at
+  startup, and there is no per-call timeout or result size cap.
 
 ## Roadmap
 
