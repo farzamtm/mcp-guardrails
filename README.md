@@ -4,6 +4,11 @@
 [![Coverage](https://img.shields.io/badge/coverage-100%25%20line%20%26%20branch-brightgreen.svg)](scripts/coverage.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](global.json)
+[![AI safety and control challenge: Finalist](https://img.shields.io/badge/AI%20safety%20%26%20control%20challenge-finalist-gold.svg)](https://www.drawerrr.com/certificate?id=DRW-2026-PIA-014)
+
+> **Finalist, AI safety and control challenge** (drr., November 2026). Nominated
+> for *Best in safeguarding consequential decisions*.
+> [Certificate DRW-2026-PIA-014](https://www.drawerrr.com/certificate?id=DRW-2026-PIA-014)
 
 **A local guardrail proxy for the Model Context Protocol.** It sits between an
 MCP client (Claude Desktop, an agent framework) and the MCP servers it calls,
