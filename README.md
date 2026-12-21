@@ -119,6 +119,58 @@ servers file, the proxy fronts the official filesystem MCP server, started with
 (`GUARDRAILS_SANDBOX`, by default `guardrails-sandbox` in the system temp
 directory). That is the setup the Quickstart below uses.
 
+## Limitations
+
+This is a policy point and a flight recorder for tool calls, plus a heuristic
+label on what comes back. It is not a sandbox, not an authentication layer and
+not a filter that stops prompt injection. What that means in practice:
+
+- **Open by default.** When no rule matches, the call goes through, and a
+  missing policy file means no policy at all. Add a catch-all deny at the
+  bottom of your policy to close it.
+  ([details](docs/threat-model.md#smaller-sharp-edges))
+- **Scanners match patterns.** The injection, argument and secret checks look
+  for known shapes in English. A paraphrase, another language, an encoding, a
+  look-alike character or a payload split across blocks gets past them, and
+  images, audio and binary resources are not scanned. The default action
+  `annotate` still delivers the payload, with a warning around it, and
+  `audit` for argument checks logs a hit without refusing the call. The
+  policy on the next call is the stronger defence.
+  ([scanner](docs/threat-model.md#the-scanner-is-a-label-not-a-filter),
+  [arguments](docs/threat-model.md#argument-detectors-classify-they-do-not-contain))
+- **A permitted call is a permitted call.** `allow fs__write_file` lets the
+  agent write the wrong thing to the right place. Path prefix rules compare
+  the literal string, so path containment stays the server's job.
+- **Approval is only as good as the person and the client.** The approver
+  sees a summary with long values cut. A client set to auto-accept elicitation
+  turns every `require_approval` into `allow`, and `on_timeout: allow` is
+  fail-open by choice. A client with no way to ask is a denial, not a bypass.
+  ([details](docs/threat-model.md#approval-has-limits-of-its-own))
+- **Servers are not contained unless you contain them.** A downstream server
+  runs as you, with your files and network. Container isolation and
+  environment isolation narrow that, and both are opt-in. Annotations such as
+  `readOnlyHint` are taken at face value at runtime.
+  ([details](docs/threat-model.md#what-a-downstream-server-can-still-do))
+- **Pins detect change, not malice.** A server that is hostile from its first
+  start is pinned hostile, and a tool whose definition stays the same can still
+  behave differently.
+  ([details](docs/threat-model.md#pins-detect-change-not-malice))
+- **Coarse identity.** Over stdio there is no user attribution. Over HTTP
+  there is one shared token, or OAuth tokens that are validated, not
+  introspected, so a revoked token works until it expires. There is no TLS.
+  ([details](docs/threat-model.md#authentication-is-coarse))
+- **The audit log is evidence, not proof.** It has no tamper evidence, secret
+  redaction is pattern matching, and a call killed mid-flight leaves no line.
+  ([details](docs/threat-model.md#the-audit-log-is-evidence-not-proof))
+- **Local attackers are out of scope.** Anyone who can write the policy, servers
+  file, pins file or audit log has already won.
+- **Not built yet:** Slack approval, the Tasks/MRTR approval path, a container
+  network allowlist, and reloading policy without a restart.
+  ([list](docs/threat-model.md#not-yet-planned))
+
+The [threat model](docs/threat-model.md) has the full version, with a pointer
+into the code for every mitigation.
+
 ## Quickstart
 
 Requirements: the [.NET 10 SDK](https://dotnet.microsoft.com/download), Node.js
