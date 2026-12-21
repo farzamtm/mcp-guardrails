@@ -15,7 +15,7 @@
 
 # mcr.microsoft.com/dotnet/sdk:10.0-noble-aot - the SDK plus clang and the
 # native libraries the AOT linker needs, which the plain SDK image lacks.
-FROM mcr.microsoft.com/dotnet/sdk@sha256:96f3b7d45f53eb05990f05b89ce61c4e23d07a5098521c2f20b018630e34f298 AS build
+FROM mcr.microsoft.com/dotnet/sdk@sha256:efd4da49cac81404fcf4f22656aeccc810610d32f0a2044c75f503507ac2bebd AS build
 
 # Set by buildx/BuildKit to amd64 or arm64.
 ARG TARGETARCH
