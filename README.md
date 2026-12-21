@@ -141,6 +141,7 @@ not a filter that stops prompt injection. What that means in practice:
 - **A permitted call is a permitted call.** `allow fs__write_file` lets the
   agent write the wrong thing to the right place. Path prefix rules compare
   the literal string, so path containment stays the server's job.
+  ([details](docs/threat-model.md#a3-confused-or-over-eager-agent))
 - **Approval is only as good as the person and the client.** The approver
   sees a summary with long values cut. A client set to auto-accept elicitation
   turns every `require_approval` into `allow`, and `on_timeout: allow` is
@@ -164,6 +165,7 @@ not a filter that stops prompt injection. What that means in practice:
   ([details](docs/threat-model.md#the-audit-log-is-evidence-not-proof))
 - **Local attackers are out of scope.** Anyone who can write the policy, servers
   file, pins file or audit log has already won.
+  ([details](docs/threat-model.md#a4-local-attacker-with-file-access))
 - **Not built yet:** Slack approval, the Tasks/MRTR approval path, a container
   network allowlist, and reloading policy without a restart.
   ([list](docs/threat-model.md#not-yet-planned))
