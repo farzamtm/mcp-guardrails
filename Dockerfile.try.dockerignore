@@ -1,0 +1,16 @@
+# For Dockerfile.try only. Unlike .dockerignore this keeps tests/, which the image
+# exists to run. Host bin/ and obj/ still stay out: a different OS and RID would
+# confuse restore.
+**/bin/
+**/obj/
+artifacts/
+.git
+.github/
+.githooks/
+.claude/
+.vs/
+.vscode/
+.idea/
+*.user
+**/TestResults/
+.env
