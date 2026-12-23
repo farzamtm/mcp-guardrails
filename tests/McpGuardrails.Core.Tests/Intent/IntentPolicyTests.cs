@@ -6,7 +6,8 @@ namespace McpGuardrails.Core.Tests.Intent;
 
 public sealed class IntentPolicyTests
 {
-    private const string _valid = """
+    // A Windows checkout gives the raw literal CRLF, which the "\n" searches below would miss.
+    private static readonly string _valid = ("""
         intent:
           mode: shadow
           tools:
@@ -14,7 +15,7 @@ public sealed class IntentPolicyTests
           provider: fake
           model: fake-v1
           timeout_ms: 1500
-        """ + "\n";
+        """ + "\n").ReplaceLineEndings("\n");
 
     private static PolicyException Rejected(string yaml) =>
         Assert.Throws<PolicyException>(() => PolicyLoader.Parse(yaml));
