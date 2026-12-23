@@ -48,7 +48,8 @@ guardrails go.
 | **Policy** | YAML allow / deny / require-approval rules, first match wins, matching on tool globs, MCP annotations and JSONPath predicates over the arguments. Refusals are written as prompts the agent can act on. | [policy](docs/policy.md) |
 | **Policy packs** | Ready-made, commented policies for popular servers - filesystem, GitHub, git, Postgres, fetch, Playwright, Supabase. `init` writes one reviewable policy file from them, and `policy test` checks that a policy decides the way its test cases say. | [packs](docs/packs.md) |
 | **Budgets** | Session, daily and per-caller caps on calls and on weighted cost; daily caps persist in SQLite and survive restarts. | [budgets](docs/budgets.md) |
-| **Human approval** | Holds a call until a person answers, at the client (MCP elicitation) or via an HMAC-signed webhook. Silence means no. | [approval](docs/approval.md) |
+| **Human approval** | Holds a call until a person answers, at the client (MCP elicitation), via an HMAC-signed webhook, or in the local dashboard's inbox. Silence means no. | [approval](docs/approval.md) |
+| **Local dashboard** | `mcp-guardrails ui` serves a live browser view on a loopback port: the audit log, today's budget, what the scanners found, and an inbox for `mode: local_ui` approvals. Nothing a call carried is shown, only what happened to it. | [dashboard](docs/ui.md) |
 
 ### Detect what the tools send back
 
@@ -171,6 +172,7 @@ mcp-guardrails wrap --client claude-desktop
 mcp-guardrails init                                     # a policy from the packs for your servers
 mcp-guardrails validate                                 # check the servers file and policy
 mcp-guardrails scan                                     # check every server's tool definitions
+mcp-guardrails ui                                       # watch the audit log and answer approvals in a browser
 ```
 
 [docs/demo.md](docs/demo.md) walks through exactly that with Claude Code and a
@@ -353,6 +355,8 @@ The smoke test covers, among other things:
   remote upstream, plus `validate` and `wrap`/`unwrap`;
 - a tool that changes between restarts, caught by its pin and accepted with
   `pins accept`, and `scan` over a clean and a hostile server;
+- the dashboard's token and host checks, an audit view that never shows what a
+  call carried, and an approval asked and answered through it;
 - OAuth access tokens from a fixture authorization server, and `auth login`
   against an OAuth-protected remote;
 - a server in a container that cannot read the host, reach the network or
@@ -367,10 +371,6 @@ locally.
 
 ## Roadmap
 
-- **Local dashboard** (`mcp-guardrails ui`): a live view of the audit log,
-  budget usage and findings, and an approval inbox in the browser. The proxy
-  side, `approval.mode: local_ui`, is in place; the dashboard that answers it
-  is next.
 - **Server catalog** (`mcp-guardrails add <server>`): known servers with a
   pinned version or image digest, a recommended policy pack and recommended
   isolation settings, reviewed in this repository like code.

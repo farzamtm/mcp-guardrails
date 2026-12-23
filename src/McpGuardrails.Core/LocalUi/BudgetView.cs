@@ -1,0 +1,59 @@
+using McpGuardrails.Core.Budget;
+using Microsoft.Data.Sqlite;
+
+namespace McpGuardrails.Core.LocalUi;
+
+/// <summary>Reads today's daily budget counters without being able to change them.</summary>
+internal static class BudgetView
+{
+    /// <param name="path">The budget database the serving proxies charge.</param>
+    /// <param name="limits">The policy's daily caps, or null when it has none.</param>
+    /// <param name="clock">Where "today" comes from.</param>
+    public static BudgetUsage Read(string path, BudgetLimits? limits, TimeProvider clock)
+    {
+        var period = SqliteBudgetStore.PeriodKey(clock.GetUtcNow());
+
+        BudgetUsage Usage(bool available, long calls, long cost, string? note) => new()
+        {
+            Available = available,
+            Period = period,
+            Calls = calls,
+            Cost = cost,
+            MaxCalls = limits?.MaxCalls,
+            MaxCost = limits?.MaxCost,
+            Note = note,
+        };
+
+        if (!File.Exists(path))
+        {
+            return Usage(true, 0, 0, "Nothing has been charged yet.");
+        }
+
+        try
+        {
+            // Read-only, so the dashboard can never create the file, add a table
+            // to it or alter a counter: it is a window onto the budget, not a
+            // second writer to it.
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ToString());
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT calls, cost FROM budget_spend WHERE period = $period;";
+            command.Parameters.AddWithValue("$period", period);
+
+            using var reader = command.ExecuteReader();
+            return reader.Read()
+                ? Usage(true, reader.GetInt64(0), reader.GetInt64(1), null)
+                : Usage(true, 0, 0, "Nothing has been charged today.");
+        }
+        catch (SqliteException)
+        {
+            return Usage(false, 0, 0, "The budget database could not be read.");
+        }
+    }
+}

@@ -56,3 +56,13 @@ by source-generated deserialization, so an omitted `decision:` arrived as
 And `File.Exists()` returns false for a *directory*, so a policy path pointing at
 one fell through to "no policy". A security component has to fail closed; both
 now do, with regression tests.
+
+**The dashboard is a function, not a web app.** `DashboardApp` turns a request
+record into a response record, with no web server in it, so every rule about who
+may do what - the token, the `Host` check, the HMAC on a proxy's question - is a
+plain unit test under the 100% gate. Kestrel only carries bytes in and out of it.
+The page is a few hundred lines of script with no framework and no build step,
+compiled into the binary as text, and it never turns data into markup: the audit
+log is attacker-influenced (tool names, reasons), so the safe design is the one
+where there is nothing to escape. The token travels in the URL fragment because
+a fragment is the one part of an address a browser never sends anywhere.
