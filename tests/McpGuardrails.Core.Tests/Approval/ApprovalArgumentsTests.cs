@@ -13,7 +13,7 @@ namespace McpGuardrails.Core.Tests.Approval;
 public sealed class ApprovalArgumentsTests
 {
     private static ApprovalRequest Request(string question, IReadOnlyDictionary<string, JsonElement>? arguments) =>
-        new("fs__write_file", "approve-writes", question) { Arguments = arguments };
+        new("fs__write_file", "approve-writes", question) { CallHash = "sha256:abc", Arguments = arguments };
 
     private static IReadOnlyDictionary<string, string>? Summarize(
         IReadOnlyDictionary<string, JsonElement>? arguments,

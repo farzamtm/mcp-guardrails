@@ -331,6 +331,7 @@ public sealed class GuardrailsCallPipeline
             ApprovalChannel = decision?.ApprovalResult is null
                 ? null
                 : (decision.Approval ?? ApprovalSettings.Default).EffectiveMode.ToWireName(),
+            CallHash = decision?.CallHash,
             // Null unless something matched, so a clean result stays one narrow
             // line and `jq 'select(.scanner_hits)'` is the whole query for "show
             // me what the scanner caught".
@@ -419,6 +420,14 @@ public sealed class GuardrailsCallPipeline
         var arguments = _arguments.Apply(decision, toolName, parameters?.Arguments);
         GuardrailsCallScope.RecordArguments(arguments);
         decision = arguments.Decision;
+
+        // Over what RedactAsync will put on the wire, not what the model sent:
+        // the approval has to name the call the server receives.
+        if (decision.Verdict is Verdict.RequireApproval)
+        {
+            var forwarded = _secrets.RedactForwarded(parameters?.Arguments) ?? parameters?.Arguments;
+            decision = decision with { CallHash = CallHash.Compute(server, toolName, forwarded) };
+        }
 
         // Recorded now as well as at the end, because the approval wait can end
         // in cancellation - the client hanging up - which propagates as an

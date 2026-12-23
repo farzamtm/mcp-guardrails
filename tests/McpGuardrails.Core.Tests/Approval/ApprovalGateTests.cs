@@ -11,7 +11,11 @@ public sealed class ApprovalGateTests
     private static Decision NeedsApproval(
         string? rule = "approve-destructive",
         ApprovalSettings? settings = null) =>
-        new(Verdict.RequireApproval, "a human must approve this", rule) { Approval = settings };
+        new(Verdict.RequireApproval, "a human must approve this", rule)
+        {
+            Approval = settings,
+            CallHash = "sha256:abc",
+        };
 
     /// <summary>A channel that answers however the test says, and records the question.</summary>
     private sealed class FakeChannel : IApprovalChannel
@@ -65,6 +69,31 @@ public sealed class ApprovalGateTests
 
         Assert.Same(decision, result);
         Assert.Null(channel.Asked);
+    }
+
+    [Fact]
+    public async Task ACallWithoutAHash_IsRefusedWithoutAsking()
+    {
+        var channel = new FakeChannel();
+
+        var result = await ApprovalGate.ApplyAsync(NeedsApproval() with { CallHash = null }, _call, channel);
+
+        Assert.Equal(Verdict.Deny, result.Verdict);
+        Assert.Equal(DecisionSource.Approval, result.Source);
+        Assert.Null(result.ApprovalResult);
+        Assert.Contains("repeats a key", result.Reason, StringComparison.Ordinal);
+        Assert.Null(channel.Asked);
+    }
+
+    [Fact]
+    public async Task TheQuestion_CarriesTheCallHash_AndSoDoesTheDecision()
+    {
+        var channel = new FakeChannel();
+
+        var result = await ApprovalGate.ApplyAsync(NeedsApproval(), _call, channel);
+
+        Assert.Equal("sha256:abc", channel.Asked!.CallHash);
+        Assert.Equal("sha256:abc", result.CallHash);
     }
 
     // ----------------------------------------------------------------- answers
@@ -125,7 +154,10 @@ public sealed class ApprovalGateTests
             Verdict.RequireApproval,
             "a human must approve this",
             "approve-destructive",
-            ["rule 'approve-destructive': MATCHED -> require_approval"]);
+            ["rule 'approve-destructive': MATCHED -> require_approval"])
+        {
+            CallHash = "sha256:abc",
+        };
 
         var result = await ApprovalGate.ApplyAsync(decision, _call, new FakeChannel(ApprovalOutcome.Declined));
 

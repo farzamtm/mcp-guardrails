@@ -940,8 +940,8 @@ class WebhookReceiver(BaseHTTPRequestHandler):
     """A minimal approver: verify the signature, then decide by path.
 
     Written the way the README tells a receiver author to write one - HMAC over
-    the raw body, constant-time compare, echo the request_id - so the smoke test
-    doubles as a check that the documented contract is the implemented one.
+    the raw body, constant-time compare, echo request_id and call_hash - so the
+    smoke test doubles as a check that the documented contract is the implemented one.
     """
 
     seen: ClassVar[list[dict]] = []
@@ -966,7 +966,11 @@ class WebhookReceiver(BaseHTTPRequestHandler):
         path = payload.get("arguments", {}).get("path", "")
         decision = "approve" if path == WEBHOOK_PROBE else "deny"
         reply = json.dumps(
-            {"request_id": payload["request_id"], "decision": decision}
+            {
+                "request_id": payload["request_id"],
+                "call_hash": payload["call_hash"],
+                "decision": decision,
+            }
         ).encode()
 
         self.send_response(200)
@@ -978,6 +982,17 @@ class WebhookReceiver(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         # Silence the default access log; the PASS/FAIL lines are the output.
         pass
+
+
+def documented_call_hash() -> Callable[[str], str]:
+    """The recipe in docs/approval.md, run as written so it cannot drift."""
+    doc = os.path.join(os.path.dirname(__file__), "..", "docs", "approval.md")
+    with open(doc, encoding="utf-8") as handle:
+        source = re.search(r"```python\n(.*?)```", handle.read(), re.DOTALL)
+
+    namespace: dict = {}
+    exec(source.group(1), namespace)
+    return namespace["call_hash"]
 
 
 def run_webhook_phase() -> tuple[int, list[str]]:
@@ -1009,6 +1024,32 @@ def run_webhook_phase() -> tuple[int, list[str]]:
                 for entry in seen
             ),
             "the request names the server and the rule",
+        )
+
+        # The audit line holds the whole arguments, which the request does not,
+        # so it is what the documented recipe can be checked against.
+        recompute = documented_call_hash()
+        with open(WEBHOOK_AUDIT, encoding="utf-8") as handle:
+            asked = [line for line in handle if '"call_hash"' in line]
+
+        logged = [json.loads(line)["call_hash"] for line in asked]
+        check.expect(
+            logged == [entry["call_hash"] for entry in seen],
+            "the audit log and the webhook name the same call hashes",
+        )
+        check.expect(
+            [recompute(line) for line in asked] == logged,
+            "the recipe in docs/approval.md reproduces them",
+        )
+        check.expect(
+            recompute(
+                '{"server": "fs", "tool": "fs__write_file", "arguments": '
+                '{"path": "/srv/reports/q3.csv", "content": "Z\\u00fcrich\\tQ3\\n", '
+                '"mode": 420, "ratio": 1.50, "overwrite": true}}'
+            )
+            == "sha256:"
+            "27cbb5e43fe21550089f29fc4a049ec3e630de24bd89fd4dcf7c4d7573f1d8c0",
+            "and gives the documented hash for the worked example",
         )
 
         # Serving without the secret must not start at all: a webhook we cannot

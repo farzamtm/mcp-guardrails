@@ -34,7 +34,7 @@ public sealed class LocalUiApprovalChannelTests
     }
 
     private static ApprovalRequest Request() =>
-        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi };
+        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi, CallHash = "sha256:abc" };
 
     [Fact]
     public async Task NoRendezvousFile_IsUnavailable_WithoutTouchingTheNetwork()
@@ -64,7 +64,7 @@ public sealed class LocalUiApprovalChannelTests
             {
                 var requestId = RequestIdOf(request);
                 return Task.FromResult(Json($$"""
-                    {"request_id": "{{requestId}}", "decision": "approve"}
+                    {"request_id": "{{requestId}}", "call_hash": "sha256:abc", "decision": "approve"}
                     """));
             }));
 
@@ -84,7 +84,7 @@ public sealed class LocalUiApprovalChannelTests
             {
                 sent = request;
                 return Task.FromResult(Json($$"""
-                    {"request_id": "{{RequestIdOf(request)}}", "decision": "deny"}
+                    {"request_id": "{{RequestIdOf(request)}}", "call_hash": "sha256:abc", "decision": "deny"}
                     """));
             }));
 
@@ -100,7 +100,7 @@ public sealed class LocalUiApprovalChannelTests
             () => _endpoint,
             SecretScannerSettings.Default,
             () => new FakeHandler(request => Task.FromResult(Json($$"""
-                {"request_id": "{{RequestIdOf(request)}}", "decision": "deny"}
+                {"request_id": "{{RequestIdOf(request)}}", "call_hash": "sha256:abc", "decision": "deny"}
                 """))));
 
         var outcome = await channel.RequestAsync(Request(), CancellationToken.None);

@@ -57,12 +57,15 @@ public sealed class GuardrailsCallPipelineTests
 
         public string? Question { get; private set; }
 
+        public string? CallHash { get; private set; }
+
         public async ValueTask<ApprovalOutcome> RequestAsync(
             ApprovalRequest request,
             CancellationToken cancellationToken)
         {
             Asked++;
             Question = request.Question;
+            CallHash = request.CallHash;
 
             // A cancelled token reaches a waiting channel, as it would a real one.
             await Task.Delay(TimeSpan.Zero, cancellationToken);
@@ -150,6 +153,9 @@ public sealed class GuardrailsCallPipelineTests
         /// <summary>How many calls actually reached the downstream server.</summary>
         public int Forwarded { get; private set; }
 
+        /// <summary>The hash of what the last forwarded call actually carried.</summary>
+        public string? ForwardedHash { get; private set; }
+
         public AuditRecord Record => Assert.Single(Sink.Records);
 
         public static async Task<Harness> StartAsync(string yaml = "", bool explain = false, PinsDocument? pins = null)
@@ -173,6 +179,7 @@ public sealed class GuardrailsCallPipelineTests
                 async token =>
                 {
                     Forwarded++;
+                    ForwardedHash = parameters is null ? null : CallHash.Compute("fs", parameters.Name, parameters.Arguments);
                     return await Pipeline.ForwardAsync(parameters, token);
                 },
                 caller,
@@ -275,6 +282,65 @@ public sealed class GuardrailsCallPipelineTests
     }
 
     // ------------------------------------------------------------- gate order
+
+    [Fact]
+    public async Task AnApproval_NamesTheExactCall_ToTheApproverAndTheLog()
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+
+        await h.CallAsync("fs__echo");
+
+        Assert.NotNull(h.ForwardedHash);
+        Assert.Equal(h.ForwardedHash, h.InBand.CallHash);
+        Assert.Equal(h.ForwardedHash, h.Record.CallHash);
+    }
+
+    [Fact]
+    public async Task UnderArgumentRedaction_TheHashCoversWhatTheServerReceives()
+    {
+        await using var h = await Harness.StartAsync(_approveEcho + """
+
+            scanners:
+              secrets:
+                arguments: redact
+            """);
+        var sent = Call("fs__echo", "key " + SecretSamples.AwsAccessKey);
+        var asSent = CallHash.Compute("fs", "fs__echo", sent.Arguments);
+
+        await h.CallAsync(sent);
+
+        Assert.NotEqual(asSent, h.InBand.CallHash);
+        Assert.Equal(h.ForwardedHash, h.InBand.CallHash);
+        Assert.Equal(h.ForwardedHash, h.Record.CallHash);
+    }
+
+    [Fact]
+    public async Task ACallNobodyIsAskedAbout_HasNoCallHash()
+    {
+        await using var h = await Harness.StartAsync();
+
+        await h.CallAsync("fs__echo");
+
+        Assert.Null(h.Record.CallHash);
+    }
+
+    [Fact]
+    public async Task ARepeatedKey_IsRefusedWithoutAskingAnyone()
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+        using var document = JsonDocument.Parse("""{"a":1,"a":2}""");
+        var parameters = Call("fs__echo");
+        parameters.Arguments!["extra"] = document.RootElement.Clone();
+
+        var result = await h.CallAsync(parameters);
+
+        Assert.StartsWith("Blocked by guardrails approval for rule 'approve-echo'", Text(result));
+        Assert.Equal(0, h.InBand.Asked);
+        Assert.Equal(0, h.Forwarded);
+        Assert.Equal("deny", h.Record.Decision);
+        Assert.Null(h.Record.Approval);
+        Assert.Null(h.Record.CallHash);
+    }
 
     [Fact]
     public async Task APolicyDenial_NeverReachesApprovalBudgetOrServer()
@@ -661,6 +727,7 @@ public sealed class GuardrailsCallPipelineTests
         var record = h.Record;
         Assert.Equal("require_approval", record.Decision);
         Assert.Equal("approve-echo", record.Rule);
+        Assert.NotNull(record.CallHash);
         Assert.True(record.IsError);
         Assert.NotNull(record.Error);
         Assert.Equal(0, h.Forwarded);

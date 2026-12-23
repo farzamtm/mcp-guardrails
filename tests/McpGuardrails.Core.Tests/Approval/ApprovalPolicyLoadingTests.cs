@@ -205,7 +205,10 @@ public sealed class ApprovalPolicyLoadingTests
 
         var facts = new ToolCallFacts("fs__write_file");
 
-        var approved = await ApprovalGate.ApplyAsync(evaluator.Evaluate(facts), facts, channel);
+        var approved = await ApprovalGate.ApplyAsync(
+            evaluator.Evaluate(facts) with { CallHash = "sha256:abc" },
+            facts,
+            channel);
         var charged = budget.Apply(approved);
 
         Assert.Equal(1, channel.Asked);
@@ -234,7 +237,7 @@ public sealed class ApprovalPolicyLoadingTests
         var facts = new ToolCallFacts("fs__write_file");
 
         var refused = await ApprovalGate.ApplyAsync(
-            evaluator.Evaluate(facts),
+            evaluator.Evaluate(facts) with { CallHash = "sha256:abc" },
             facts,
             new NeverApproves());
 

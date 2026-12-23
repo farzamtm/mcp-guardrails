@@ -18,7 +18,7 @@ public sealed class ApprovalChannelRouterTests
     }
 
     private static ApprovalRequest Request(ApprovalMode mode) =>
-        new("fs__delete", "approve-deletes", "Delete?") { Mode = mode };
+        new("fs__delete", "approve-deletes", "Delete?") { Mode = mode, CallHash = "sha256:abc" };
 
     [Fact]
     public async Task InBand_GoesToTheClient()

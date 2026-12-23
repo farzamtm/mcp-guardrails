@@ -9,7 +9,7 @@ namespace McpGuardrails.Core.LocalUi;
 /// <remarks>
 /// <para>The wire protocol is the webhook's: one signed POST of the same payload,
 /// held open until a human decides, answered with the same
-/// <c>{"request_id", "decision"}</c> shape, pointed at the UI's loopback port with
+/// <c>{"request_id", "call_hash", "decision"}</c> shape, pointed at the UI's loopback port with
 /// the UI's own per-run secret instead of one from the policy. Reusing it means
 /// the redaction, the correlation check, the bounded read and every fail-closed
 /// rule are the ones the webhook channel already has and already tests, not a
