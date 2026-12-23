@@ -17,6 +17,9 @@ namespace McpGuardrails.Core.Packs;
 /// </remarks>
 public static class PolicyComposer
 {
+    /// <summary>The rule, written last, that refuses every call no pack rule decided.</summary>
+    public const string CatchAllRule = "deny-everything-else";
+
     /// <summary>Composes the policy text.</summary>
     /// <param name="assignments">Packs and their servers, written in this order.</param>
     /// <param name="unassigned">Configured servers no pack covers, named in the header.</param>
@@ -45,13 +48,14 @@ public static class PolicyComposer
         text.Append("#\n");
         text.Append("# This file is yours now: edit it freely. Rules run top to bottom and the\n");
         text.Append("# first match wins. Each pack's rules only match its own server, so the\n");
-        text.Append("# order of the packs does not matter. To pick up newer packs, run init again\n");
-        text.Append("# and review the difference before replacing this file.\n");
+        text.Append("# order of the packs does not matter. The last rule refuses every call no\n");
+        text.Append("# other rule matched, so put rules of your own above it. To pick up newer\n");
+        text.Append("# packs, run init again and review the difference before replacing this file.\n");
         if (unassigned.Count > 0)
         {
             text.Append("#\n");
-            text.Append($"# No pack covers: {string.Join(", ", unassigned)}. Calls to their tools match no\n");
-            text.Append("# rule here and are allowed (and audited) unless you add rules for them.\n");
+            text.Append($"# No pack covers: {string.Join(", ", unassigned)}. Calls to their tools are\n");
+            text.Append($"# refused by the '{CatchAllRule}' rule until you add rules for them above it.\n");
         }
 
         text.Append('\n');
@@ -75,13 +79,60 @@ public static class PolicyComposer
             text.Append('\n');
         }
 
-        text.Append("  # Calls no rule above matched are allowed and audited. To refuse them\n");
-        text.Append("  # instead, uncomment this catch-all:\n");
-        text.Append("  #\n");
-        text.Append("  # - name: deny-everything-else\n");
-        text.Append("  #   decision: deny\n");
-        text.Append("  #   message: This tool is not enabled for the agent. Ask the user.\n");
+        // Active, not a commented-out suggestion: somebody who asked for a policy
+        // should not find that a server no pack covers, or one added next month,
+        // runs unchecked. Only the generated file says so - the evaluator still
+        // allows unmatched calls, so hand-written policies keep their meaning.
+        // Last, because first match wins and it matches everything.
+        text.Append("  # Everything no rule above matched is refused: a server no pack covers, one\n");
+        text.Append("  # added or renamed later, a tool no server advertises. To loosen this, add an\n");
+        text.Append("  # allow or require_approval rule above it, change its decision to\n");
+        text.Append("  # require_approval to be asked instead, or delete it to allow unmatched calls.\n");
+        text.Append($"  - name: {CatchAllRule}\n");
+        text.Append("    decision: deny\n");
+        text.Append("    message: >-\n");
+        text.Append("      No policy rule allows this tool. Do not retry; ask the user to add a rule\n");
+        text.Append("      for it to the guardrails policy.\n");
 
         return text.ToString();
+    }
+
+    /// <summary>
+    /// What <c>init</c> has to tell the user about the calls the policy will
+    /// refuse for want of a rule.
+    /// </summary>
+    /// <param name="unassigned">Configured servers no pack covers.</param>
+    /// <param name="configured">How many servers are configured.</param>
+    /// <remarks>
+    /// Said on the terminal as well as in the file: a refusal the user was not
+    /// told about looks like a broken proxy, and the quick way out of that is to
+    /// remove the proxy.
+    /// </remarks>
+    public static IReadOnlyList<string> DescribeUnmatched(IReadOnlyList<string> unassigned, int configured)
+    {
+        ArgumentNullException.ThrowIfNull(unassigned);
+
+        var messages = new List<string>();
+        if (unassigned.Count == configured)
+        {
+            // The packs' allow rules are scoped to their own server, so with no
+            // configured server among them not one of those rules can fire.
+            messages.Add(
+                "warning: no allow rule applies to any configured server, so this policy " +
+                "denies every tool call. Name a configured server with --pack <pack>=<server>, " +
+                "or add your own rules.");
+        }
+        else if (unassigned.Count > 0)
+        {
+            messages.Add(
+                $"warning: no pack covers {string.Join(", ", unassigned)}, so every call to " +
+                "their tools will be denied until you add rules for them.");
+        }
+
+        messages.Add(
+            $"note: calls no rule matches are denied by the last rule, '{CatchAllRule}'. " +
+            "To loosen that, add rules above it, change it to require_approval, or delete it.");
+
+        return messages;
     }
 }

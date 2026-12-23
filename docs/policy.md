@@ -147,6 +147,10 @@ You do not have to begin with a blank file. `mcp-guardrails init` writes a
 policy from the built-in [policy packs](packs.md), one per popular server, with
 every rule commented. The generated file is yours to edit.
 
+A call that no rule matches is **allowed**. A generated file changes that for
+itself: it ends with a `deny-everything-else` rule, so add your own rules above
+it. See [unmatched calls are denied](packs.md#unmatched-calls-are-denied).
+
 ## Testing a policy
 
 A policy is code, so it can have tests. A test file names the policy, the tools

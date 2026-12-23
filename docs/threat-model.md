@@ -627,7 +627,8 @@ start, not reviewed code.
   forwarded request carries only the tool name and arguments.
 - **Default allow.** No rule matched means the call goes through. That is the
   adoption choice — passthrough until you write rules — and a catch-all deny at
-  the bottom of the file is how to change it.
+  the bottom of the file is how to change it. A policy written by `init` ends
+  with one already ([packs](packs.md#unmatched-calls-are-denied)).
 
 ### Hooks and branch protection are not a security boundary
 

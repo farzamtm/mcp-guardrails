@@ -7,6 +7,9 @@ namespace McpGuardrails.Cli.Commands;
 /// <c>init</c>: writes a policy file from the built-in packs.
 /// </summary>
 /// <remarks>
+/// The policy it writes denies every call no rule matches, unlike the
+/// evaluator's own default, and <c>init</c> says so.
+///
 /// <c>--pack github=gh</c> applies a pack to a named server; <c>--pack github</c>
 /// applies it to every configured server it recognizes; no <c>--pack</c> at all
 /// applies whichever pack recognizes each server. <c>--list</c> shows the packs.
@@ -35,7 +38,8 @@ internal sealed class InitCommand : ICliCommand
         }
 
         var requests = CliArgs.Values(args, "--pack").Select(PackRequest.Parse).ToList();
-        var selection = PackSelection.Resolve(catalog, requests, LoadServers(args));
+        var servers = LoadServers(args);
+        var selection = PackSelection.Resolve(catalog, requests, servers);
 
         foreach (var warning in selection.Warnings)
         {
@@ -51,6 +55,11 @@ internal sealed class InitCommand : ICliCommand
         foreach (var assignment in selection.Assignments)
         {
             await Console.Error.WriteLineAsync($"pack {assignment.Pack.Name} -> server '{assignment.Server}' ({assignment.Reason})");
+        }
+
+        foreach (var message in PolicyComposer.DescribeUnmatched(selection.Unassigned, servers.Count))
+        {
+            await Console.Error.WriteLineAsync(message);
         }
 
         var output = CliArgs.Value(args, "-o") ?? CliPaths.ConfigPath("GUARDRAILS_POLICY", "policy.yaml");

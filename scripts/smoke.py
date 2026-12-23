@@ -2991,6 +2991,7 @@ def run_packs_phase() -> tuple[int, list[str]]:
     check.expect(
         first.returncode == 0
         and "pack filesystem -> server 'fs'" in first.stderr
+        and "denied by the last rule, 'deny-everything-else'" in first.stderr
         and os.path.exists(PACKS_POLICY),
         f"init: recognizes the built-in server, writes a policy ({first.returncode})",
     )
@@ -3080,6 +3081,13 @@ def run_packs_phase() -> tuple[int, list[str]]:
                 call(5, "fs__write_file", {"path": PACKS_DECLINED, "content": "x"}),
                 "packs: an ordinary write asks the human, who declines",
                 lambda r: bool(r.get("isError")),
+            ),
+            (
+                # No server advertises it, so no pack rule can match: the same
+                # position a server without a pack is in.
+                call(6, "nopack__anything", {}),
+                "packs: a call no rule covers is refused",
+                lambda r: denied_with(r, "deny-everything-else"),
             ),
         ],
         {"GUARDRAILS_POLICY": PACKS_POLICY, "GUARDRAILS_AUDIT": PACKS_AUDIT},
