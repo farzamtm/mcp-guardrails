@@ -4,7 +4,7 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <!-- Daily budgets outlive the process, so they need a file. SQLite rather
          than a JSON file because concurrent proxies must check-and-charge
          atomically, and a database transaction is that primitive for free. -->
