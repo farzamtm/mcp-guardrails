@@ -3,6 +3,7 @@ using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
@@ -58,6 +59,7 @@ public sealed class GuardrailsCallPipeline
     private readonly IApprovalChannel? _webhook;
     private readonly IApprovalChannel? _localUi;
     private readonly bool _explain;
+    private readonly IntentGate? _intent;
 
     /// <param name="upstream">Resolves names for the log, the policy and the forward.</param>
     /// <param name="audit">Where every call is recorded, refused or not.</param>
@@ -75,6 +77,10 @@ public sealed class GuardrailsCallPipeline
     /// trail allocates on a path every tool call takes.
     /// </param>
     /// <param name="localUi">The local UI's approval inbox, for <c>mode: local_ui</c> rules.</param>
+    /// <param name="intent">
+    /// The intent gate, or null when the policy does not enable it - in which
+    /// case no call is looked at, no judge exists and no audit field is added.
+    /// </param>
     public GuardrailsCallPipeline(
         UpstreamRegistry upstream,
         IAuditSink audit,
@@ -88,7 +94,8 @@ public sealed class GuardrailsCallPipeline
         InjectionGate scanner,
         IApprovalChannel? webhook = null,
         bool explain = false,
-        IApprovalChannel? localUi = null)
+        IApprovalChannel? localUi = null,
+        IntentGate? intent = null)
     {
         ArgumentNullException.ThrowIfNull(upstream);
         ArgumentNullException.ThrowIfNull(audit);
@@ -114,6 +121,7 @@ public sealed class GuardrailsCallPipeline
         _webhook = webhook;
         _localUi = localUi;
         _explain = explain;
+        _intent = intent;
     }
 
     /// <summary>
@@ -344,6 +352,7 @@ public sealed class GuardrailsCallPipeline
             ArgumentSecretsAction = _secrets.DescribeArguments(arguments, decision),
             ArgumentHits = scope.Arguments is { Findings.IsClean: false } found ? found.Findings.Detectors : null,
             ArgumentHitsAction = scope.Arguments?.Describe(),
+            Intent = scope.Intent,
             ResultSecrets = scope.Redaction is { Effect: not RedactionEffect.None } redaction
                 ? redaction.Report.Detectors
                 : null,
@@ -426,6 +435,27 @@ public sealed class GuardrailsCallPipeline
         // should still say what had been decided (typically require_approval),
         // not carry no decision at all.
         GuardrailsCallScope.RecordDecision(decision);
+
+        // The intent gate sits here, after every deterministic gate and before
+        // approval. After, so it only ever looks at a call that would otherwise
+        // go out - a denied, withheld, pinned or already-escalated call has a
+        // reason and a route that must not be overwritten - and so no secret or
+        // detector finding is second-guessed by a model. Before, so a mismatch
+        // joins the approval that is already there instead of asking twice. The
+        // base decision was recorded above for the same reason as the approval
+        // wait below: the judge can take time, and a client that hangs up
+        // meanwhile should leave an audit line saying what had been decided.
+        if (_intent is not null)
+        {
+            var intent = await _intent.ApplyAsync(decision, facts, resolved, cancellationToken);
+
+            if (intent.Audit is not null)
+            {
+                GuardrailsCallScope.RecordIntent(intent.Audit);
+                decision = intent.Decision;
+                GuardrailsCallScope.RecordDecision(decision);
+            }
+        }
 
         decision = await ApprovalGate.ApplyAsync(
             decision,

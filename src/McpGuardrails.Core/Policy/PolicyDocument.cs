@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Budget;
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.Scanners;
 
 namespace McpGuardrails.Core.Policy;
@@ -89,6 +90,17 @@ public sealed record PolicyDocument
     /// <summary>The access section, or an empty one when the file omits it.</summary>
     [JsonIgnore]
     public AccessPolicy EffectiveAccess => Access ?? AccessPolicy.None;
+
+    /// <summary>
+    /// The intent gate, or null when the file omits it.
+    /// </summary>
+    /// <remarks>Nullable for the same reason as <see cref="Budgets"/>; omitted means off.</remarks>
+    [JsonPropertyName("intent")]
+    public IntentPolicy? Intent { get; init; }
+
+    /// <summary>The intent section, or an off one when the file omits it.</summary>
+    [JsonIgnore]
+    public IntentPolicy EffectiveIntent => Intent ?? IntentPolicy.Off;
 
     /// <summary>An empty policy: everything allowed, nothing configured.</summary>
     public static PolicyDocument Empty { get; } = new();

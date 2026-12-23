@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.Pipeline;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
@@ -221,4 +222,31 @@ public sealed class GuardrailsCallScopeTests
 
         Assert.Equal("second", scope.Decision?.RuleName);
     }
+
+    private static IntentAudit SomeIntent() => new()
+    {
+        Mode = "shadow",
+        Status = "match",
+        Reason = "supported",
+        ElapsedMs = 1,
+        ApprovalAdded = false,
+    };
+
+    [Fact]
+    public void RecordIntent_IsVisibleOnTheScope()
+    {
+        using var scope = GuardrailsCallScope.Begin();
+        var audit = SomeIntent();
+
+        GuardrailsCallScope.RecordIntent(audit);
+
+        Assert.Same(audit, scope.Intent);
+    }
+
+    [Fact]
+    public void RecordIntent_WithoutAScope_IsANoOp() => GuardrailsCallScope.RecordIntent(SomeIntent());
+
+    [Fact]
+    public void RecordIntent_RejectsNull() =>
+        Assert.Throws<ArgumentNullException>(() => GuardrailsCallScope.RecordIntent(null!));
 }

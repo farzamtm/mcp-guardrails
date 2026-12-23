@@ -1428,6 +1428,14 @@ def main() -> int:
     failures += arguments_failures
     http_stderr += arguments_stderr
 
+    # Phase 14b: the intent gate in shadow mode, with the deterministic test
+    # judge: the trusted instruction file, what the audit log records and what
+    # it must not, and the startup refusals.
+    print("\n--- intent gate ---")
+    intent_failures, intent_stderr = run_intent_phase()
+    failures += intent_failures
+    http_stderr += intent_stderr
+
     # Phase 15: the offline scan command, over a clean and a hostile fixture.
     print("\n--- scan command ---")
     failures += run_scan_command_phase()
@@ -1499,6 +1507,7 @@ def run_session(
     handshake: bool = False,
     elicit: str = "approve",
     questions: list[str] | None = None,
+    args: list[str] | None = None,
 ) -> tuple[int, list[str]]:
     """Drive one proxy process through a list of checks.
 
@@ -1511,9 +1520,11 @@ def run_session(
 
     questions, when given, collects the message of every elicitation, so a
     caller can check what the human was actually shown.
+
+    args are extra command-line arguments for the proxy, such as --intent-file.
     """
     proc = subprocess.Popen(
-        [BIN],
+        [BIN, *(args or [])],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -3184,6 +3195,107 @@ def run_arguments_phase() -> tuple[int, list[str]]:
     check.expect(
         "id_rsa" not in json.dumps([entry.get("argument_hits") for entry in entries]),
         "arguments: hits are detector names, never argument values",
+    )
+    return check.failures, stderr
+
+
+INTENT_DIR = f"{SANDBOX}/intent-phase"
+INTENT_POLICY = f"{INTENT_DIR}/policy.yaml"
+INTENT_AUDIT = f"{SANDBOX}/audit-intent.jsonl"
+INTENT_FILE = f"{INTENT_DIR}/task.txt"
+INTENT_POLICY_TEXT = """
+intent:
+  mode: shadow
+  tools:
+    - fs__list_directory
+    - fs__get_file_info
+  provider: fake
+  model: fake-v1
+"""
+# The launcher's instruction. Its distinctive wording is what the audit check
+# searches for: the log may say a call matched, never what the task was.
+INTENT_TASK = f"Please list the directory {INTENT_DIR}/notes for the review."
+
+
+def run_intent_phase() -> tuple[int, list[str]]:
+    """The intent gate records match and mismatch, and keeps the task out of the log."""
+    os.makedirs(f"{INTENT_DIR}/notes", exist_ok=True)
+    for path in (INTENT_AUDIT, INTENT_FILE):
+        if os.path.exists(path):
+            os.remove(path)
+    with open(INTENT_POLICY, "w", encoding="utf-8") as handle:
+        handle.write(INTENT_POLICY_TEXT)
+    with open(f"{INTENT_DIR}/other.txt", "w", encoding="utf-8") as handle:
+        handle.write("x")
+
+    # Owner-only, as the proxy requires on Unix; no effect on Windows, which
+    # has no mode bits to check.
+    with open(INTENT_FILE, "w", encoding="utf-8") as handle:
+        handle.write(INTENT_TASK)
+    os.chmod(INTENT_FILE, 0o600)
+
+    env = {"GUARDRAILS_POLICY": INTENT_POLICY, "GUARDRAILS_AUDIT": INTENT_AUDIT}
+    failures, stderr = run_session(
+        [
+            (
+                call(1, "fs__list_directory", {"path": f"{INTENT_DIR}/notes"}),
+                "intent: a call the instruction supports goes through",
+                lambda r: not r.get("isError"),
+            ),
+            (
+                call(2, "fs__get_file_info", {"path": f"{INTENT_DIR}/other.txt"}),
+                "intent: in shadow mode an unsupported call still goes through",
+                lambda r: not r.get("isError"),
+            ),
+        ],
+        env,
+        args=["--intent-file", INTENT_FILE],
+    )
+    check = Checker(failures)
+
+    check.expect(
+        any("'fake' provider" in line for line in stderr),
+        "intent: the proxy says its judge is the test provider",
+    )
+
+    parsed = read_audit_text(INTENT_AUDIT, "intent audit log")
+    if parsed is None:
+        check.failures += 1
+        return check.failures, stderr
+
+    text, entries = parsed
+    calls = {entry.get("tool"): entry for entry in entries}
+    matched = calls.get("fs__list_directory", {}).get("intent", {})
+    mismatched = calls.get("fs__get_file_info", {})
+    check.expect(
+        matched.get("status") == "match" and matched.get("mode") == "shadow",
+        "intent: the audit log records the match",
+    )
+    check.expect(
+        mismatched.get("intent", {}).get("status") == "mismatch"
+        and mismatched["intent"].get("reason") == "content_changed"
+        and mismatched["intent"].get("approval_added") is False
+        and mismatched.get("decision") == "allow",
+        "intent: the audit log records the mismatch and that nothing was added",
+    )
+    check.expect(
+        INTENT_TASK not in text,
+        "intent: the instruction never reaches the audit log",
+    )
+
+    if os.name != "nt":
+        # Group-readable: another account could have rewritten the task.
+        os.chmod(INTENT_FILE, 0o644)
+        refused = run_cli(["--intent-file", INTENT_FILE], env)
+        check.expect(
+            refused.returncode != 0 and "owner-only" in refused.stderr,
+            "intent: a task file other users can read stops the proxy from starting",
+        )
+
+    refused = run_cli(["--transport", "http", "--intent-file", INTENT_FILE], env)
+    check.expect(
+        refused.returncode != 0 and "only applies to stdio" in refused.stderr,
+        "intent: --intent-file is refused over HTTP",
     )
     return check.failures, stderr
 

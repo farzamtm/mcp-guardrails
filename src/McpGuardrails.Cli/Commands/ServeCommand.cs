@@ -3,6 +3,7 @@ using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Hosting;
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.LocalUi;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Pipeline;
@@ -269,6 +270,28 @@ internal sealed class ServeCommand : ICliCommand
             document.EffectiveScanners.EffectiveSecrets,
             WebhookApprovalChannel.CreateHandler);
 
+        // The intent gate, if the policy enables one. Its context is read here,
+        // once, before the first call is accepted: a file that cannot be used is
+        // fatal, because a launcher that passed one believes calls are checked.
+        IntentStartup intent;
+        try
+        {
+            intent = IntentStartup.Create(
+                document.EffectiveIntent,
+                serve.IntentFile,
+                document.EffectiveScanners.EffectiveSecrets.IncludePii);
+        }
+        catch (IntentContextException ex)
+        {
+            throw new CommandFailedException(2, ex.Message);
+        }
+
+        var intentLog = startup.LoggerFactory.CreateLogger("McpGuardrails.Intent");
+        foreach (var warning in intent.Warnings)
+        {
+            intentLog.LogWarning("{Warning}", warning);
+        }
+
         var pipeline = new GuardrailsCallPipeline(
             startup.Upstream,
             startup.Audit,
@@ -282,7 +305,8 @@ internal sealed class ServeCommand : ICliCommand
             startup.Scanner,
             webhook,
             explain,
-            localUi);
+            localUi,
+            intent.Gate);
 
         // -------------------------------------------------------------------
         // Serve the aggregated tools.

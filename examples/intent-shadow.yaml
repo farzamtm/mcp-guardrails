@@ -1,0 +1,28 @@
+# Example policy: check posting calls against what the human asked for.
+#
+# The intent gate compares each selected call with the instruction the
+# *launcher* wrote to --intent-file (see docs/intent.md) and, in `enforce`,
+# sends anything it cannot confirm to a human. This example runs in `shadow`:
+# it only records what it would have asked about, in the audit log's `intent`
+# object, and changes nothing.
+#
+# This build has no model. `provider: fake` is a deterministic test judge, so
+# use this to see the plumbing and the audit fields, not to measure quality.
+#
+#   mcp-guardrails --intent-file "$XDG_RUNTIME_DIR/task.txt"
+#   jq 'select(.intent)' ~/.mcp-guardrails/audit.jsonl
+#
+# Switch to `mode: enforce` only after reading the shadow log: enforcement
+# needs the `approval` block below, and every call the gate cannot confirm
+# waits for a person.
+
+intent:
+  mode: shadow
+  tools:
+    - "*__add_issue_comment"
+    - "*__create_pull_request"
+  provider: fake
+  model: fake-v1
+  timeout_ms: 1500
+  approval:
+    mode: in_band

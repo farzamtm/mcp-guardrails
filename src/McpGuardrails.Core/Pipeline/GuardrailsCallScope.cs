@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
 
@@ -64,6 +65,13 @@ public sealed class GuardrailsCallScope : IDisposable
     /// is part of its story.
     /// </remarks>
     public ArgumentOutcome? Arguments { get; private set; }
+
+    /// <summary>What the intent gate concluded, if it looked at the call.</summary>
+    /// <remarks>
+    /// Recorded for refused and abandoned calls too: a call the client cancelled
+    /// while the judge ran should still say the judge was asked.
+    /// </remarks>
+    public IntentAudit? Intent { get; private set; }
 
     /// <summary>Opens a scope for one tool call. Dispose at the end of the call.</summary>
     public static GuardrailsCallScope Begin()
@@ -136,6 +144,22 @@ public sealed class GuardrailsCallScope : IDisposable
         if (_currentScope.Value is { } scope)
         {
             scope.Arguments = outcome;
+        }
+    }
+
+    /// <summary>
+    /// Records the intent gate's finding for the call in progress.
+    /// </summary>
+    /// <remarks>
+    /// A no-op without an active scope, like the other recorders.
+    /// </remarks>
+    public static void RecordIntent(IntentAudit audit)
+    {
+        ArgumentNullException.ThrowIfNull(audit);
+
+        if (_currentScope.Value is { } scope)
+        {
+            scope.Intent = audit;
         }
     }
 

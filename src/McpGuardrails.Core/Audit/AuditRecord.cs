@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using McpGuardrails.Core.Intent;
 
 namespace McpGuardrails.Core.Audit;
 
@@ -219,6 +220,16 @@ public sealed record AuditRecord
     /// </summary>
     [JsonPropertyName("pin_change")]
     public string? PinChange { get; init; }
+
+    /// <summary>
+    /// What the intent gate concluded about the call, when it looked at it.
+    /// </summary>
+    /// <remarks>
+    /// Absent unless the policy enables <c>intent:</c> and the call was one the
+    /// gate checked, so a log from a deployment without it is unchanged.
+    /// </remarks>
+    [JsonPropertyName("intent")]
+    public IntentAudit? Intent { get; init; }
 
     [JsonPropertyName("duration_ms")]
     public required double DurationMs { get; init; }

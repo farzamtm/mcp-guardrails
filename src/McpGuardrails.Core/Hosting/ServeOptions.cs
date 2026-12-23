@@ -36,12 +36,17 @@ public sealed class ServeOptionsException(string message) : Exception(message);
 /// The policy's <c>access.oauth</c> block, when HTTP clients authenticate with
 /// access tokens instead.
 /// </param>
+/// <param name="IntentFile">
+/// The launcher's <c>--intent-file</c>: where the trusted task instruction was
+/// written. Stdio only.
+/// </param>
 public sealed record ServeOptions(
     Transport Transport,
     IPAddress BindAddress,
     int Port,
     string? BearerToken,
-    OAuthSettings? OAuth = null)
+    OAuthSettings? OAuth = null,
+    string? IntentFile = null)
 {
     /// <summary>The HTTP port when <c>--port</c> is not given.</summary>
     public const int DefaultPort = 7300;
@@ -91,6 +96,7 @@ public sealed record ServeOptions(
         string? transport = null;
         string? port = null;
         string? bind = null;
+        string? intentFile = null;
 
         for (var i = 0; i < args.Count; i++)
         {
@@ -104,6 +110,9 @@ public sealed record ServeOptions(
                     break;
                 case "--bind":
                     bind = Value(args, ref i, bind);
+                    break;
+                case "--intent-file":
+                    intentFile = Value(args, ref i, intentFile);
                     break;
             }
         }
@@ -140,7 +149,18 @@ public sealed record ServeOptions(
 
             // The token is ignored rather than rejected: the variable may well be
             // set for the whole shell, and stdio has no network to protect.
-            return Default;
+            return intentFile is null ? Default : Default with { IntentFile = intentFile };
+        }
+
+        // One task per process is what makes the file trustworthy: the launcher
+        // wrote it for exactly this process. A shared HTTP host serves many
+        // callers and has no such binding, so the option is refused there rather
+        // than quietly applying one caller's task to everyone's calls.
+        if (intentFile is not null)
+        {
+            throw new ServeOptionsException(
+                "--intent-file only applies to stdio: a shared HTTP host has no launcher that owns " +
+                "one task for its lifetime. Serve over stdio, or drop the option.");
         }
 
         var address = ParseAddress(bind);

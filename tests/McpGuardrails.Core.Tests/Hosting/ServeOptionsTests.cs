@@ -315,4 +315,31 @@ public sealed class ServeOptionsTests
 
         Assert.Contains("'budgets.principal' with 'access.oauth'", message, StringComparison.Ordinal);
     }
+
+    // ------------------------------------------------------------- intent file
+
+    [Fact]
+    public void AnIntentFile_IsAcceptedOverStdio()
+    {
+        var options = Parse("--intent-file /run/user/1/task.txt");
+
+        Assert.Equal("/run/user/1/task.txt", options.IntentFile);
+        Assert.Equal(Transport.Stdio, options.Transport);
+        Assert.Null(ServeOptions.Default.IntentFile);
+    }
+
+    [Fact]
+    public void AnIntentFile_IsRefusedOverHttp()
+    {
+        var message = Rejected("--transport http --intent-file /tmp/task.txt");
+
+        Assert.Contains("--intent-file only applies to stdio", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnIntentFile_NeedsAValue_AndIsGivenOnce()
+    {
+        Assert.Contains("--intent-file needs a value", Rejected("--intent-file"), StringComparison.Ordinal);
+        Assert.Contains("more than once", Rejected("--intent-file a --intent-file b"), StringComparison.Ordinal);
+    }
 }
