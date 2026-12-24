@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
@@ -6,6 +7,7 @@ using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
+using McpGuardrails.Core.Text;
 using McpGuardrails.Core.Upstream;
 using ModelContextProtocol.Protocol;
 
@@ -44,6 +46,9 @@ public sealed class GuardrailsCallPipeline
     /// malformed-traffic case where someone reading the log most needs to trust it.
     /// </remarks>
     public const string UnnamedTool = "(missing)";
+
+    /// <summary>The rule a call whose text is not valid Unicode is refused under.</summary>
+    public const string InvalidUnicodeRule = "invalid_unicode";
 
     private readonly UpstreamRegistry _upstream;
     private readonly IAuditSink _audit;
@@ -132,41 +137,104 @@ public sealed class GuardrailsCallPipeline
     };
 
     /// <summary>Runs one call through every layer.</summary>
-    /// <param name="parameters">The call as the client sent it. Arguments may be redacted in place.</param>
+    /// <param name="parameters">
+    /// The call as the client sent it. Read once, before anything runs; the
+    /// layers work on a private copy, so changing this object while an approval
+    /// is pending changes nothing.
+    /// </param>
     /// <param name="inBand">
     /// Who a <c>mode: in_band</c> approval is put to - the client, or nobody on a
     /// transport that cannot ask it. Per call because it depends on the session.
     /// </param>
     /// <param name="forward">
     /// The innermost step: in the host, the SDK's call handler, which is
-    /// <see cref="ForwardAsync"/>.
+    /// <see cref="ForwardAsync"/>. It is handed the call to send, which is the
+    /// one the gates judged, after any redaction, and must send that one.
     /// </param>
     /// <param name="caller">
     /// Who made the call, when an access token said so; null over stdio and
     /// over HTTP without <c>access.oauth</c>.
     /// </param>
+    /// <param name="wireParams">
+    /// The request's <c>params</c> before the SDK read them into
+    /// <paramref name="parameters"/>, so that a repeated name, which that step
+    /// drops, can still keep the call from being approved.
+    /// </param>
     /// <param name="cancellationToken">The client's cancellation.</param>
     public ValueTask<CallToolResult> InvokeAsync(
         CallToolRequestParams? parameters,
         IApprovalChannel inBand,
-        Func<CancellationToken, ValueTask<CallToolResult>> forward,
+        Func<CallToolRequestParams?, CancellationToken, ValueTask<CallToolResult>> forward,
         CallerIdentity? caller = null,
+        JsonNode? wireParams = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(inBand);
         ArgumentNullException.ThrowIfNull(forward);
 
+        if (parameters is not null && !IsValidUnicode(parameters))
+        {
+            return RefuseInvalidUnicodeAsync(parameters.Name, caller, cancellationToken);
+        }
+
+        var call = parameters is null ? null : Detach(parameters);
+
         return AuditAsync(
-            parameters,
+            call,
             gated => GateAsync(
-                parameters,
+                call,
                 inBand,
                 redacting => RedactAsync(
-                    parameters,
-                    scanning => ScanAsync(parameters, forward, scanning),
+                    call,
+                    scanning => ScanAsync(call, token => forward(call, token), scanning),
                     redacting),
                 caller,
+                wireParams,
                 gated),
+            caller,
+            cancellationToken);
+    }
+
+    private static bool IsValidUnicode(CallToolRequestParams parameters) =>
+        (parameters.Name is null || UnicodeText.IsValid(parameters.Name)) &&
+        (parameters.Arguments is null || parameters.Arguments.All(
+            argument => UnicodeText.IsValid(argument.Key) && UnicodeText.IsValid(argument.Value)));
+
+    // A copy nobody else holds: an approval can take minutes, and what is sent
+    // afterwards has to be what was hashed and shown.
+    private static CallToolRequestParams Detach(CallToolRequestParams parameters) => new()
+    {
+        Name = parameters.Name,
+        Arguments = parameters.Arguments?.ToDictionary(
+            argument => argument.Key, argument => argument.Value.Clone(), StringComparer.Ordinal),
+        Meta = parameters.Meta,
+        InputResponses = parameters.InputResponses,
+        RequestState = parameters.RequestState,
+    };
+
+    // Refused whatever the policy says, since no layer can read such a call. The
+    // arguments stay out of the record because the writer cannot write them.
+    private ValueTask<CallToolResult> RefuseInvalidUnicodeAsync(
+        string? name,
+        CallerIdentity? caller,
+        CancellationToken cancellationToken)
+    {
+        var decision = new Decision(
+            Verdict.Deny,
+            "the tool name or arguments are not valid Unicode (an unpaired surrogate or broken " +
+            "UTF-8), so they cannot be checked. Send the text again as valid Unicode.",
+            InvalidUnicodeRule)
+        {
+            Source = DecisionSource.Scanner,
+        };
+
+        return AuditAsync(
+            name is null ? null : new CallToolRequestParams { Name = UnicodeText.Replace(name) },
+            _ =>
+            {
+                GuardrailsCallScope.RecordDecision(decision);
+                return ValueTask.FromResult(Error(decision.ToModelMessage()));
+            },
             caller,
             cancellationToken);
     }
@@ -331,6 +399,7 @@ public sealed class GuardrailsCallPipeline
             ApprovalChannel = decision?.ApprovalResult is null
                 ? null
                 : (decision.Approval ?? ApprovalSettings.Default).EffectiveMode.ToWireName(),
+            CallHash = decision?.CallHash,
             // Null unless something matched, so a clean result stays one narrow
             // line and `jq 'select(.scanner_hits)'` is the whole query for "show
             // me what the scanner caught".
@@ -368,6 +437,7 @@ public sealed class GuardrailsCallPipeline
         IApprovalChannel inBand,
         Func<CancellationToken, ValueTask<CallToolResult>> next,
         CallerIdentity? caller,
+        JsonNode? wireParams,
         CancellationToken cancellationToken)
     {
         var toolName = ToolName(parameters);
@@ -419,6 +489,19 @@ public sealed class GuardrailsCallPipeline
         var arguments = _arguments.Apply(decision, toolName, parameters?.Arguments);
         GuardrailsCallScope.RecordArguments(arguments);
         decision = arguments.Decision;
+
+        // Over what RedactAsync will put on the wire, not what the model sent:
+        // the approval has to name the call the server receives.
+        if (decision.Verdict is Verdict.RequireApproval)
+        {
+            var forwarded = _secrets.RedactForwarded(parameters?.Arguments) ?? parameters?.Arguments;
+            decision = decision with
+            {
+                CallHash = CallHash.RepeatsAName(wireParams)
+                    ? null
+                    : CallHash.Compute(server, toolName, forwarded),
+            };
+        }
 
         // Recorded now as well as at the end, because the approval wait can end
         // in cancellation - the client hanging up - which propagates as an

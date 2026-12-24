@@ -48,6 +48,7 @@ internal static class Records
     public static WebhookApprovalPayload Question(string id, DateTimeOffset? sentAt = null) => new()
     {
         RequestId = id,
+        CallHash = "sha256:abc",
         Tool = "fs__delete_file",
         Rule = "approve-deletes",
         Question = "Delete it?",

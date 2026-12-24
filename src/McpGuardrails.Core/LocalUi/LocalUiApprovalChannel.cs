@@ -13,7 +13,7 @@ namespace McpGuardrails.Core.LocalUi;
 /// <remarks>
 /// <para>The wire protocol is the webhook's: one signed POST of the same payload,
 /// held open until a human decides, answered with the same
-/// <c>{"request_id", "decision"}</c> shape, pointed at the UI's loopback port with
+/// <c>{"request_id", "call_hash", "decision"}</c> shape, pointed at the UI's loopback port with
 /// the UI's own per-run secret instead of one from the policy. Unlike a webhook,
 /// whose address the operator wrote down and TLS vouches for, this address comes
 /// from a file that can outlive its dashboard, so here the other side must sign

@@ -238,8 +238,10 @@ the fastest route to "clean up the repo" is `rm`.
   consent; `accept` with anything else is a decline. Timeout defaults to
   **deny**. A client without elicitation is a **denial**, not a bypass. A
   channel that throws is a denial (`failed`), and so is any webhook answer other
-  than a well-formed `approve` echoing the request id; the request is
-  HMAC-signed and redirects are not followed. Each distinct outcome is in the
+  than a well-formed `approve` echoing the request id and the
+  [call hash](approval.md#which-call-was-approved), which covers the server, tool
+  and arguments as forwarded; the request is HMAC-signed (the answer is not, and
+  rests on TLS) and redirects are not followed. Each distinct outcome is in the
   audit log as `approval`.
 - **Budget** —
   [`BudgetGate`](../src/McpGuardrails.Core/Budget/BudgetGate.cs),

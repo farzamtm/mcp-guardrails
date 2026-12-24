@@ -267,7 +267,12 @@ public sealed class DashboardApp
         }
 
         var body = JsonSerializer.SerializeToUtf8Bytes(
-            new WebhookApprovalAnswer { RequestId = question.RequestId, Decision = answer ? "approve" : "deny" },
+            new WebhookApprovalAnswer
+            {
+                RequestId = question.RequestId,
+                CallHash = question.CallHash,
+                Decision = answer ? "approve" : "deny",
+            },
             GuardrailsJsonContext.Default.WebhookApprovalAnswer);
 
         return Signed(200, "application/json", body, UiSignature.Answer(_options.ApprovalSecret, request.Body, body));

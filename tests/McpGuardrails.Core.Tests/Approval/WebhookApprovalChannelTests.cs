@@ -18,6 +18,8 @@ public sealed class WebhookApprovalChannelTests
     private static readonly Uri _endpoint = new("https://approvals.example.com/hooks/guardrails");
     private static readonly byte[] _secret = Encoding.UTF8.GetBytes("test-signing-secret");
 
+    private const string _callHash = "sha256:6b8f";
+
     /// <summary>Answers however the test says, and keeps what it was sent.</summary>
     private sealed class FakeHandler(
         Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>> respond)
@@ -51,10 +53,10 @@ public sealed class WebhookApprovalChannelTests
         return json.RootElement.GetProperty("request_id").GetString()!;
     }
 
-    /// <summary>A receiver that echoes the request id with the given decision.</summary>
+    /// <summary>A receiver that echoes the request id and call hash with the given decision.</summary>
     private static FakeHandler Decides(string decision) => new((_, body, _) =>
         Task.FromResult(Json(HttpStatusCode.OK, $$"""
-            {"request_id": "{{RequestIdOf(body)}}", "decision": "{{decision}}"}
+            {"request_id": "{{RequestIdOf(body)}}", "call_hash": "{{_callHash}}", "decision": "{{decision}}"}
             """)));
 
     private static FakeHandler Replies(HttpStatusCode status, string body) =>
@@ -74,6 +76,7 @@ public sealed class WebhookApprovalChannelTests
             Mode = ApprovalMode.Webhook,
             RequestId = "3f2a9c",
             Deadline = new DateTimeOffset(2026, 10, 1, 12, 5, 0, TimeSpan.Zero),
+            CallHash = _callHash,
             Server = server,
             Arguments = arguments,
         };
@@ -112,19 +115,36 @@ public sealed class WebhookApprovalChannelTests
     public async Task AMissingDecision_Fails()
     {
         var handler = new FakeHandler((_, body, _) =>
-            Task.FromResult(Json(HttpStatusCode.OK, $$"""{"request_id": "{{RequestIdOf(body)}}"}""")));
+            Task.FromResult(Json(HttpStatusCode.OK, $$"""{"request_id": "{{RequestIdOf(body)}}", "call_hash": "{{_callHash}}"}""")));
 
         Assert.Equal(ApprovalOutcome.Failed, await Ask(handler));
     }
 
     [Theory]
-    [InlineData("""{"request_id": "someone-elses", "decision": "approve"}""")]
-    [InlineData("""{"decision": "approve"}""")]
+    [InlineData("""{"request_id": "someone-elses", "call_hash": "sha256:6b8f", "decision": "approve"}""")]
+    [InlineData("""{"call_hash": "sha256:6b8f", "decision": "approve"}""")]
     public async Task AnApprovalForAnotherRequest_Fails(string body)
     {
         // A caching proxy or a confused receiver must not be able to approve
         // this call with a "yes" that belonged to a different one.
         Assert.Equal(ApprovalOutcome.Failed, await Ask(Replies(HttpStatusCode.OK, body)));
+    }
+
+    [Theory]
+    [InlineData("""{"decision": "approve"}""")]
+    [InlineData("""{"call_hash": null, "decision": "approve"}""")]
+    [InlineData("""{"call_hash": "", "decision": "approve"}""")]
+    [InlineData("""{"call_hash": "sha256:6b8e", "decision": "approve"}""")]
+    [InlineData("""{"call_hash": "SHA256:6B8F", "decision": "approve"}""")]
+    [InlineData("""{"decision": "deny"}""")]
+    public async Task AnAnswerNotNamingThisCall_Fails(string rest)
+    {
+        // Includes a receiver written for payload version 1, which sends none.
+        var handler = new FakeHandler((_, body, _) => Task.FromResult(Json(
+            HttpStatusCode.OK,
+            $$"""{"request_id": "{{RequestIdOf(body)}}", {{rest[1..]}}""")));
+
+        Assert.Equal(ApprovalOutcome.Failed, await Ask(handler));
     }
 
     [Theory]
@@ -139,7 +159,7 @@ public sealed class WebhookApprovalChannelTests
         // is not an answer. And a 3xx is never followed - see CreateHandler.
         var handler = new FakeHandler((_, body, _) => Task.FromResult(Json(
             status,
-            $$"""{"request_id": "{{RequestIdOf(body)}}", "decision": "approve"}""")));
+            $$"""{"request_id": "{{RequestIdOf(body)}}", "call_hash": "{{_callHash}}", "decision": "approve"}""")));
 
         Assert.Equal(ApprovalOutcome.Failed, await Ask(handler));
     }
@@ -215,6 +235,7 @@ public sealed class WebhookApprovalChannelTests
         var decision = new Decision(Verdict.RequireApproval, "ask", "approve-deletes")
         {
             Approval = new ApprovalSettings { Mode = ApprovalMode.Webhook, TimeoutSeconds = 1 },
+            CallHash = _callHash,
         };
 
         var result = await ApprovalGate.ApplyAsync(decision, new ToolCallFacts("fs__delete_file"), channel);
@@ -278,7 +299,8 @@ public sealed class WebhookApprovalChannelTests
         using var json = JsonDocument.Parse(handler.Body!);
         var root = json.RootElement;
 
-        Assert.Equal(1, root.GetProperty("version").GetInt32());
+        Assert.Equal(2, root.GetProperty("version").GetInt32());
+        Assert.Equal(_callHash, root.GetProperty("call_hash").GetString());
         Assert.Equal("3f2a9c", root.GetProperty("request_id").GetString());
         Assert.Equal("fs__delete_file", root.GetProperty("tool").GetString());
         Assert.Equal("fs", root.GetProperty("server").GetString());

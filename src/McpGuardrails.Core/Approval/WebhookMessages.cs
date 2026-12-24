@@ -13,13 +13,17 @@ namespace McpGuardrails.Core.Approval;
 internal sealed record WebhookApprovalPayload
 {
     /// <summary>The current payload version.</summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     [JsonPropertyName("version")]
     public int Version { get; init; } = CurrentVersion;
 
     [JsonPropertyName("request_id")]
     public required string RequestId { get; init; }
+
+    /// <summary>What the answer has to repeat; see <see cref="Approval.CallHash"/>.</summary>
+    [JsonPropertyName("call_hash")]
+    public required string CallHash { get; init; }
 
     [JsonPropertyName("tool")]
     public required string Tool { get; init; }
@@ -55,6 +59,9 @@ internal sealed record WebhookApprovalAnswer
 {
     [JsonPropertyName("request_id")]
     public string? RequestId { get; init; }
+
+    [JsonPropertyName("call_hash")]
+    public string? CallHash { get; init; }
 
     [JsonPropertyName("decision")]
     public string? Decision { get; init; }

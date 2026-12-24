@@ -43,6 +43,9 @@ public sealed record ApprovalRequest(string Tool, string RuleName, string Questi
     /// <summary>Unique per question, so an answer can be matched to what was asked.</summary>
     public string RequestId { get; init; } = Guid.NewGuid().ToString("N");
 
+    /// <summary>The fingerprint of the exact call being approved; see <see cref="Approval.CallHash"/>.</summary>
+    public required string CallHash { get; init; }
+
     /// <summary>When the gate stops waiting, for an approver to show the human.</summary>
     public DateTimeOffset? Deadline { get; init; }
 

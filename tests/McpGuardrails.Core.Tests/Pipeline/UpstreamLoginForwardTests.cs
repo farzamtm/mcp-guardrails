@@ -160,7 +160,7 @@ public sealed class UpstreamLoginForwardTests
         var result = await Pipeline(registry, policy).InvokeAsync(
             Call(tool),
             new DecliningApprover(),
-            _ => throw new InvalidOperationException("A refused call was forwarded."));
+            (_, _) => throw new InvalidOperationException("A refused call was forwarded."));
 
         Assert.True(result.IsError);
         return Text(result);

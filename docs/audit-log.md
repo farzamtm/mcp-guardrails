@@ -105,6 +105,28 @@ was done, and its `arguments` hold markers rather than the values:
 reach the server. The others are `redacted` and `blocked`; results use
 `result_secrets` and `result_secrets_action` (`redacted` or `blocked`).
 
+A call that needed approval carries `call_hash`: the SHA-256 of the server, tool
+and arguments as forwarded, the same value the approver was asked about. It is
+there when the call was declined or abandoned too, and absent when nobody could
+be asked because the arguments repeat a key.
+
+A call whose tool name or arguments are not valid Unicode is refused whatever
+the policy says. The MCP SDK normally rejects it before the proxy sees it, which
+leaves no record; one that does reach the proxy is logged under the rule
+`invalid_unicode`, without `arguments`, with each unpaired surrogate in `tool`
+read as U+FFFD.
+[Approval](approval.md#which-call-was-approved) defines it, including what it can
+reveal about a redacted value.
+
+```json
+{"ts":"2026-10-04T10:58:02.001000+00:00","event":"tool_call","tool":"fs__delete_file",
+ "server":"fs","downstream_tool":"delete_file","decision":"allow",
+ "arguments":{"path":"/srv/reports/q3.csv"},
+ "approval":"approved","approval_channel":"webhook",
+ "call_hash":"sha256:238528ed4d6a7b2b12f87ab85dfe6e1326fa62b14d722c1be29c9b4eda9b0aa6",
+ "duration_ms":8412.6,"is_error":false}
+```
+
 A call whose arguments matched an [argument detector](argument-scanning.md)
 names the detectors and what was done:
 

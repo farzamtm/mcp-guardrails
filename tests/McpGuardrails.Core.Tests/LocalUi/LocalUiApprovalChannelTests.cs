@@ -43,7 +43,7 @@ public sealed class LocalUiApprovalChannelTests
         var question = request.Content!.ReadAsByteArrayAsync(CancellationToken.None).GetAwaiter().GetResult();
         using var parsed = JsonDocument.Parse(question);
         var id = parsed.RootElement.GetProperty("request_id").GetString();
-        var response = Json($$"""{"request_id": "{{id}}", "decision": "{{decision}}"}""");
+        var response = Json($$"""{"request_id": "{{id}}", "call_hash": "sha256:abc", "decision": "{{decision}}"}""");
         var answer = response.Content.ReadAsByteArrayAsync(CancellationToken.None).GetAwaiter().GetResult();
         var signature = sign is null
             ? UiSignature.Answer(_endpoint.Secret, question, answer)
@@ -68,7 +68,7 @@ public sealed class LocalUiApprovalChannelTests
         new(() => _endpoint, SecretScannerSettings.Default, handler);
 
     private static ApprovalRequest Request() =>
-        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi };
+        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi, CallHash = "sha256:abc" };
 
     [Fact]
     public async Task NoRendezvousFile_IsUnavailable_WithoutTouchingTheNetwork()
