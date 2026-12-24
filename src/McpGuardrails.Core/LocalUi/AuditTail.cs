@@ -156,7 +156,9 @@ internal static class AuditTail
             Principal = Cap(record.Principal),
             Decision = Cap(record.Decision),
             Rule = Cap(record.Rule),
-            Reason = Cap(record.DecisionReason),
+            // Free text, and a log written by an earlier version can hold a
+            // secret used as an argument name there. Redacted before the cut.
+            Reason = Cap(record.DecisionReason is { } reason ? SecretScanner.Redact(reason, includePii: true).Text : null),
             Approval = Cap(record.Approval),
             ApprovalChannel = Cap(record.ApprovalChannel),
             Findings = findings,

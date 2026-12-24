@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -73,6 +74,13 @@ public sealed class DashboardApp
 {
     /// <summary>The header the page sends its token in.</summary>
     public const string TokenHeader = "X-Guardrails-Token";
+
+    /// <summary>Most arguments of one question put on the page.</summary>
+    /// <remarks>
+    /// The page builds elements for each, and a call can carry thousands: enough
+    /// of them would stall the buttons a person needs.
+    /// </remarks>
+    internal const int MaxShownArguments = 100;
 
     // default-src 'none' and then only what the page uses, all from itself: no
     // inline script, so an injected string could not run even if it reached the
@@ -154,13 +162,33 @@ public sealed class DashboardApp
         Server = VisibleText.Escape(question.Server),
         Rule = VisibleText.Escape(question.Rule),
         Question = VisibleText.Escape(question.Question),
-        // Quoted and escaped as the client's approval dialog shows them, so a
-        // value cannot pass itself off as part of the page.
-        Arguments = question.Arguments?.ToDictionary(
+        Arguments = ForDisplay(question.Arguments),
+    };
+
+    // Quoted and escaped as the client's approval dialog shows them, so a value
+    // cannot pass itself off as part of the page.
+    private static Dictionary<string, string>? ForDisplay(IReadOnlyDictionary<string, string>? arguments)
+    {
+        if (arguments is null)
+        {
+            return null;
+        }
+
+        var shown = arguments.Take(MaxShownArguments).ToDictionary(
             argument => ApprovalArguments.Quote(argument.Key),
             argument => ApprovalArguments.Quote(argument.Value ?? ""),
-            StringComparer.Ordinal),
-    };
+            StringComparer.Ordinal);
+
+        if (arguments.Count > MaxShownArguments)
+        {
+            // Unquoted, so it cannot be mistaken for, or collide with, a real name.
+            shown["(more)"] = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{arguments.Count - MaxShownArguments} more arguments not shown");
+        }
+
+        return shown;
+    }
 
     private DashboardResponse Hello(DashboardRequest request)
     {

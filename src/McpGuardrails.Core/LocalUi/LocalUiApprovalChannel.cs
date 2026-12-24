@@ -1,6 +1,8 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using McpGuardrails.Core.Approval;
+using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
 
 namespace McpGuardrails.Core.LocalUi;
@@ -41,7 +43,7 @@ public sealed class LocalUiApprovalChannel : IApprovalChannel
 
     /// <param name="locate">Reads the rendezvous file; returns null when no UI is running.</param>
     /// <param name="redaction">The secret scanner's settings, as for the webhook channel.</param>
-    /// <param name="handler">The transport; <see cref="WebhookApprovalChannel.CreateHandler"/> in production.</param>
+    /// <param name="handler">The transport; <see cref="CreateHandler"/> in production.</param>
     public LocalUiApprovalChannel(
         Func<UiEndpoint?> locate,
         SecretScannerSettings redaction,
@@ -66,6 +68,42 @@ public sealed class LocalUiApprovalChannel : IApprovalChannel
         _patience = helloTimeout;
     }
 
+    /// <summary>A transport for one question, which connects at most once.</summary>
+    /// <remarks>
+    /// The challenge proves who is on a connection, not who is on the port. If
+    /// the dashboard goes away in between, a handler that reconnects would hand
+    /// the question and its arguments to whatever listens there next.
+    /// </remarks>
+    public static SocketsHttpHandler CreateHandler()
+    {
+        var connections = 0;
+        var handler = OutboundHttp.CreateHandler();
+
+        // A system proxy would be a connection to somebody else.
+        handler.UseProxy = false;
+        handler.ConnectCallback = async (context, cancellationToken) =>
+        {
+            if (Interlocked.Increment(ref connections) > 1)
+            {
+                throw new HttpRequestException("The connection to the dashboard was lost.");
+            }
+
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(context.DnsEndPoint, cancellationToken);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        };
+
+        return handler;
+    }
+
     /// <inheritdoc />
     public async ValueTask<ApprovalOutcome> RequestAsync(
         ApprovalRequest request,
@@ -79,7 +117,8 @@ public sealed class LocalUiApprovalChannel : IApprovalChannel
         }
 
         // One transport for the challenge and the question, so the question
-        // normally travels on the connection that has just proved itself.
+        // travels on the connection that has just proved itself, or not at all
+        // (see CreateHandler).
         using var transport = _handler();
 
         // Nothing is sent, and no deadline starts to run out, until whatever is
@@ -120,6 +159,9 @@ public sealed class LocalUiApprovalChannel : IApprovalChannel
         try
         {
             using var response = await invoker.SendAsync(message, patience.Token);
+
+            // Read to the end, so the connection is free again for the question.
+            await response.Content.LoadIntoBufferAsync(WebhookApprovalChannel.MaxAnswerBytes, patience.Token);
 
             return response.StatusCode is HttpStatusCode.OK
                 && UiSignature.Matches(SignatureOf(response), UiSignature.Hello(endpoint.Secret, nonce));

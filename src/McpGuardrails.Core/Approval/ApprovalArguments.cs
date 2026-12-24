@@ -82,16 +82,23 @@ public static class ApprovalArguments
 
         var summary = new Dictionary<string, string>(arguments.Count, StringComparer.Ordinal);
 
+        // Where each name's numbering got to, so thousands that collide do not
+        // each count up from the start again.
+        var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+
         foreach (var (name, value) in arguments)
         {
             var shownName = Truncate(SecretScanner.Redact(name, secrets.IncludePii).Text);
             var shownValue = Truncate(SecretScanner.RedactForDisplay(value, name, secrets.IncludePii));
 
             var key = shownName;
-            for (var number = 2; !summary.TryAdd(key, shownValue); number++)
+            var number = numbers.GetValueOrDefault(shownName, 2);
+            while (!summary.TryAdd(key, shownValue))
             {
-                key = string.Create(CultureInfo.InvariantCulture, $"{shownName} ({number})");
+                key = string.Create(CultureInfo.InvariantCulture, $"{shownName} ({number++})");
             }
+
+            numbers[shownName] = number;
         }
 
         return summary;

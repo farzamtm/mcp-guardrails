@@ -235,6 +235,29 @@ public sealed class DashboardAppTests : TempDirectoryTests
         await asked;
     }
 
+    [Fact]
+    public async Task AQuestionWithThousandsOfArguments_ShowsSome_AndCountsTheRest()
+    {
+        var question = Records.Question("many") with
+        {
+            Arguments = Enumerable.Range(0, DashboardApp.MaxShownArguments + 3).ToDictionary(i => $"a{i}", _ => "v"),
+        };
+        var body = JsonSerializer.SerializeToUtf8Bytes(question, GuardrailsJsonContext.Default.WebhookApprovalPayload);
+        var app = App();
+        var asked = app.HandleAsync(Ask(body, Sign(body)), CancellationToken.None);
+
+        var state = await app.HandleAsync(Get("/api/state"), CancellationToken.None);
+
+        using var document = Json(state);
+        var shown = document.RootElement.GetProperty("approvals")[0].GetProperty("arguments").EnumerateObject().ToList();
+        Assert.Equal(DashboardApp.MaxShownArguments + 1, shown.Count);
+        Assert.Equal("(more)", shown[^1].Name);
+        Assert.Equal("3 more arguments not shown", shown[^1].Value.GetString());
+
+        await app.HandleAsync(Decision("""{"request_id":"many","decision":"deny"}"""), CancellationToken.None);
+        await asked;
+    }
+
     // ----------------------------------------------------------- the dashboard
     // proving itself
 

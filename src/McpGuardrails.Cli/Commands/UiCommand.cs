@@ -158,7 +158,11 @@ internal sealed class UiCommand : ICliCommand
             context.Response.Headers[name] = value;
         }
 
-        await context.Response.Body.WriteAsync(response.Body, context.RequestAborted);
+        // Kestrel refuses even an empty write on a 204.
+        if (response.Body.Length > 0)
+        {
+            await context.Response.Body.WriteAsync(response.Body, context.RequestAborted);
+        }
     }
 
     private static string? Header(HttpRequest request, string name) =>

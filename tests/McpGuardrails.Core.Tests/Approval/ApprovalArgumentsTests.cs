@@ -327,6 +327,20 @@ public sealed class ApprovalArgumentsTests
     }
 
     [Fact]
+    public void Summarize_NumbersThousandsOfCollidingNames_WithoutLosingAny()
+    {
+        // Same length past the cut, so all shorten to one text. Counting up from
+        // the start for each would be 200 million attempts here.
+        var cut = new string('n', ApprovalArguments.MaxArgumentLength);
+        var json = "{" + string.Join(",", Enumerable.Range(0, 20_000).Select(i => $"\"{cut}{i:D5}\": {i}")) + "}";
+
+        var summary = Summarize(TestArguments.From(json))!;
+
+        Assert.Equal(20_000, summary.Count);
+        Assert.EndsWith(" (20000)", summary.Keys.Last(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Describe_RedactsAndCutsArgumentNames_BecauseTheyAreFreeTextToo()
     {
         var name = SecretSamples.AwsAccessKey + " " + new string('n', ApprovalArguments.MaxArgumentLength);

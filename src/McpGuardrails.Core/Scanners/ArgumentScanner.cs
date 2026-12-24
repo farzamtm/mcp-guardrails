@@ -8,8 +8,8 @@ namespace McpGuardrails.Core.Scanners;
 /// <param name="Argument">
 /// Where it was found, e.g. <c>url</c> or <c>options.paths[2]</c>; empty for
 /// <see cref="ArgumentDetector.TooLarge"/>, which is about the call as a whole.
-/// A property whose name is not a plain identifier is named by its position
-/// instead (<c>argument #2</c>, <c>options.property #3</c>): the name is the
+/// A property whose name is not a plain identifier, or looks like a secret, is
+/// named by its position instead (<c>argument #2</c>, <c>options.property #3</c>): the name is the
 /// model's text, and this string is shown to approvers and written to the
 /// audit log in the proxy's own voice.
 /// </param>
@@ -417,7 +417,9 @@ public static class ArgumentScanner
                     path.Append('.');
                 }
 
-                if (IsPlainName(step.Name))
+                // A key or token is a plain identifier too, so the shape alone
+                // does not make a name safe to repeat.
+                if (IsPlainName(step.Name) && SecretScanner.Redact(step.Name, includePii: true).Report.IsClean)
                 {
                     path.Append(step.Name);
                 }

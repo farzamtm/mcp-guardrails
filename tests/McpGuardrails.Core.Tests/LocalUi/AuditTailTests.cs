@@ -1,4 +1,5 @@
 using McpGuardrails.Core.LocalUi;
+using McpGuardrails.Core.Tests.Scanners;
 
 namespace McpGuardrails.Core.Tests.LocalUi;
 
@@ -120,6 +121,18 @@ public sealed class AuditTailTests : TempDirectoryTests
 
         Assert.Equal(expected, AuditTail.ReadTail(stream, maxBytes, out var cut));
         Assert.Equal(partial, cut);
+    }
+
+    [Fact]
+    public void ASecretInAnOlderRecordsReason_IsRedacted()
+    {
+        var row = AuditTail.Project(Records.Call() with
+        {
+            DecisionReason = $"path traversal in '{SecretSamples.AwsAccessKey}'",
+        });
+
+        Assert.DoesNotContain(SecretSamples.AwsAccessKey, row.Reason, StringComparison.Ordinal);
+        Assert.StartsWith("path traversal in '", row.Reason, StringComparison.Ordinal);
     }
 
     [Fact]

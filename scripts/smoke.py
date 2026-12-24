@@ -3692,6 +3692,11 @@ def run_ui_phase() -> int:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        logged = process.stderr.read() if process.stderr is not None else ""
+        check.expect(
+            "exception" not in logged.lower(),
+            f"ui: answering logs no error ({logged.strip()[:300]})",
+        )
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 stream.close()
