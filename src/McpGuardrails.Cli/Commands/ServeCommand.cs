@@ -267,7 +267,7 @@ internal sealed class ServeCommand : ICliCommand
         var localUi = new LocalUiApprovalChannel(
             () => File.Exists(uiRendezvousPath) ? UiRendezvous.Parse(File.ReadAllText(uiRendezvousPath)) : null,
             document.EffectiveScanners.EffectiveSecrets,
-            WebhookApprovalChannel.CreateHandler);
+            LocalUiApprovalChannel.CreateHandler);
 
         var pipeline = new GuardrailsCallPipeline(
             startup.Upstream,

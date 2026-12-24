@@ -87,7 +87,13 @@ public static class ApprovalGate
 
         try
         {
-            return await channel.RequestAsync(request, deadline.Token);
+            var outcome = await channel.RequestAsync(request, deadline.Token);
+
+            // A channel may answer rather than throw when cancelled. If it was
+            // the caller who cancelled, there is no call left to decide.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return outcome;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

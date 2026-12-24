@@ -44,13 +44,21 @@ public sealed class PackSelectionTests
     }
 
     [Fact]
-    public void NoRequests_NothingRecognized_IsAnError()
+    public void NoRequests_NothingRecognized_LeavesEveryServerUnassigned()
     {
         var result = PackSelection.Resolve(_catalog, [], [Server("other", "node other.js")]);
 
+        Assert.Empty(result.Errors);
         Assert.Empty(result.Assignments);
-        Assert.Contains("No pack recognizes any configured server", Assert.Single(result.Errors));
-        Assert.Contains("alpha, beta", result.Errors[0]);
+        Assert.Equal(["other"], result.Unassigned);
+    }
+
+    [Fact]
+    public void NoRequests_NoServersAtAll_IsAnError()
+    {
+        var result = PackSelection.Resolve(_catalog, [], []);
+
+        Assert.Contains("No server is configured", Assert.Single(result.Errors));
     }
 
     [Fact]

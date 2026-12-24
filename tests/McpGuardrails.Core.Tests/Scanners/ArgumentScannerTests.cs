@@ -315,4 +315,21 @@ public sealed class ArgumentScannerTests
         Assert.Equal(["ssrf"], findings.Detectors);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(30), $"took {started.Elapsed}");
     }
+
+    [Fact]
+    public void ASecretUsedAsAPropertyName_IsNamedByPosition()
+    {
+        // A key is a plain identifier, and the path goes into refusals, approval
+        // questions and the audit log.
+        var findings = ArgumentScanner.Scan(
+            "fs__read",
+            new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [SecretSamples.AwsAccessKey] = System.Text.Json.JsonDocument.Parse("\"../../x\"").RootElement.Clone(),
+            },
+            ArgumentDetectors.PathTraversal);
+
+        Assert.Equal("argument #1", Assert.Single(findings.Hits).Argument);
+        Assert.DoesNotContain(SecretSamples.AwsAccessKey, findings.Summary, StringComparison.Ordinal);
+    }
 }

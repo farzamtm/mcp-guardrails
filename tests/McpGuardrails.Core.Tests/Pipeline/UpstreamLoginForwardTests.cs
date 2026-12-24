@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
+using McpGuardrails.Core.Packs;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Pipeline;
 using McpGuardrails.Core.Policy;
@@ -49,9 +51,9 @@ public sealed class UpstreamLoginForwardTests
     private static McpServerTool Echo() =>
         McpServerTool.Create((string message) => message, new McpServerToolCreateOptions { Name = "echo" });
 
-    private static GuardrailsCallPipeline Pipeline(UpstreamRegistry registry)
+    private static GuardrailsCallPipeline Pipeline(UpstreamRegistry registry, PolicyDocument? policy = null)
     {
-        var document = PolicyDocument.Empty;
+        var document = policy ?? PolicyDocument.Empty;
         var metadata = ToolMetadataGate.Build(document.EffectiveScanners.EffectiveInjection, []);
 
         return new GuardrailsCallPipeline(
@@ -74,6 +76,12 @@ public sealed class UpstreamLoginForwardTests
         public ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class DecliningApprover : IApprovalChannel
+    {
+        public ValueTask<ApprovalOutcome> RequestAsync(ApprovalRequest request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(ApprovalOutcome.Declined);
     }
 
     private static string Text(CallToolResult result) =>
@@ -103,6 +111,59 @@ public sealed class UpstreamLoginForwardTests
         Assert.True(result.IsError);
         Assert.Contains("belongs to server 'linear', which is not available", Text(result), StringComparison.Ordinal);
         Assert.Contains("run 'mcp-guardrails auth login linear'", Text(result), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("linear__create_issue")]
+    [InlineData("fs__no_such_tool")]
+    public async Task TheGeneratedCatchAll_AsksForTheToolAndServerToBeChecked_AndKeepsTheReasonToTheLog(string tool)
+    {
+        // A server that did not start and a tool that does not exist look the
+        // same to the rules, so one message has to be true of both.
+        var policy = PolicyLoader.Parse(PolicyComposer.Compose(
+            [new PackAssignment(PackCatalog.BuiltIn.Find("filesystem")!, "linear", "test")], []));
+
+        var text = await RefusalWithLinearDown(policy, tool);
+
+        Assert.Contains($"policy rule '{PolicyComposer.CatchAllRule}'", text, StringComparison.Ordinal);
+        Assert.Contains("check that the tool exists and that its server started", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("auth login", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACallerAnAllowlistExcludes_IsNotToldWhyTheServerIsDown()
+    {
+        var policy = new PolicyDocument
+        {
+            Rules =
+            [
+                new PolicyRule { Name = "ops", Match = new PolicyMatch { Groups = ["ops"] }, Decision = Verdict.Allow },
+                new PolicyRule { Name = "everyone-else", Decision = Verdict.Deny },
+            ],
+        };
+
+        var text = await RefusalWithLinearDown(policy, "linear__create_issue");
+
+        Assert.Contains("policy rule 'everyone-else'", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("auth login", text, StringComparison.Ordinal);
+    }
+
+    private static async Task<string> RefusalWithLinearDown(PolicyDocument policy, string tool)
+    {
+        UpstreamTransportFactory factory = (config, logging) =>
+            throw new UpstreamLoginRequiredException("linear", "has never been logged in");
+        await using var registry = await UpstreamRegistry.ConnectAsync(
+            [new UpstreamServerConfig { Name = "linear", Command = "unused" }],
+            NullLoggerFactory.Instance,
+            factory);
+
+        var result = await Pipeline(registry, policy).InvokeAsync(
+            Call(tool),
+            new DecliningApprover(),
+            (_, _) => throw new InvalidOperationException("A refused call was forwarded."));
+
+        Assert.True(result.IsError);
+        return Text(result);
     }
 
     [Fact]

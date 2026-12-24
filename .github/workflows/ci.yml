@@ -65,6 +65,10 @@ jobs:
           ruff check scripts
           ruff format --check scripts
 
+      # The rules that pick a release number; see .github/workflows/version.yml.
+      - name: Test the version rules
+        run: python3 -B -m unittest discover -s scripts -p "test_*.py"
+
       - name: Lint shell
         run: shellcheck scripts/*.sh .githooks/*
 

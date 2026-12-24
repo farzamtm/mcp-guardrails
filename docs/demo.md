@@ -52,9 +52,10 @@ mcp-guardrails init --pack filesystem
 
 `init` finds the filesystem server in the servers file and writes
 `~/.mcp-guardrails/policy.yaml`: reads allowed, every change held for approval,
-credentials and files that run code later refused. Open it - every rule
-carries the comment explaining why it is there. If you also have the GitHub
-server configured, `--pack filesystem --pack github` covers both.
+credentials and files that run code later refused, and any call no rule matches
+denied (see [packs](packs.md#unmatched-calls-are-denied) to loosen that). Open
+it - every rule carries the comment explaining why it is there. If you also have
+the GitHub server configured, `--pack filesystem --pack github` covers both.
 
 ## 4. Ask Claude to read the poisoned file
 
