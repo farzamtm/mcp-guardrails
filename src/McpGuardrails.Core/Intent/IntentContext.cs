@@ -44,7 +44,9 @@ public sealed record IntentContext
         var text = SecretScanner.Redact(Instruction, includePii).Text;
         var line = TerminalText.Printable(text);
 
-        return line.Length <= ExcerptLength ? line : line[..ExcerptLength] + "...";
+        return line.Length <= ExcerptLength
+            ? line
+            : line[..SurrogateSafe.HeadLength(line, ExcerptLength)] + "...";
     }
 
     /// <inheritdoc />

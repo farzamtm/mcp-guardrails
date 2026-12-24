@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using McpGuardrails.Core.Policy;
 
@@ -89,6 +90,15 @@ public sealed record ApprovalSettings
     /// </remarks>
     [JsonPropertyName("prompt")]
     public string? Prompt { get; init; }
+
+    /// <summary>Keys in the block that are none of the above.</summary>
+    /// <remarks>
+    /// Collected rather than refused by the deserializer, so that each owner of
+    /// the block decides: <c>intent.approval</c> refuses them, while a rule's
+    /// block still accepts what it always has.
+    /// </remarks>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownKeys { get; set; }
 
     internal void Validate(string ruleName)
     {

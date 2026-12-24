@@ -128,6 +128,50 @@ public sealed class IntentContextTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("  \n")]
+    public void AByteOrderMark_IsNotAnInstruction(string rest)
+    {
+        byte[] bytes = [0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(rest)];
+
+        Assert.Contains("blank", Assert.Throws<IntentContextException>(
+            () => IntentContextFile.Read(Write(bytes))).Message);
+    }
+
+    [Fact]
+    public void AByteOrderMark_IsNotPartOfTheInstruction() =>
+        Assert.Equal("task", IntentContextFile.Read(Write([0xEF, 0xBB, 0xBF, .. "task"u8])).Instruction);
+
+    [Fact]
+    public void TheExcerpt_DoesNotSplitASurrogatePair()
+    {
+        var head = new string('x', IntentContext.ExcerptLength - 1);
+
+        var excerpt = IntentContext.Create(head + "\U0001F600 and more").Excerpt(includePii: false);
+
+        Assert.Equal(head + "...", excerpt);
+    }
+
+    [Fact]
+    public void ThePermissionCheck_FollowsTheOpenedFile_NotThePath()
+    {
+        // Windows has no mode bits, and does not let an open file be replaced.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const UnixFileMode shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherWrite;
+        var path = Write("loose"u8.ToArray(), shared);
+        var tidy = Write("tidy"u8.ToArray());
+
+        var error = Assert.Throws<IntentContextException>(
+            () => IntentContextFile.Read(path, checkMode: true, () => File.Move(tidy, path, overwrite: true)));
+
+        Assert.Contains("owner-only", error.Message);
+    }
+
     [Fact]
     public void ABlankPath_IsAnArgumentError() =>
         Assert.Throws<ArgumentException>(() => IntentContextFile.Read(" "));

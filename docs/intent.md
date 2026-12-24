@@ -46,7 +46,8 @@ mcp-guardrails --intent-file "$XDG_RUNTIME_DIR/task-7f3a.txt"
   life of the process and goes nowhere else.
 - It must be owner-only on Unix (`chmod 600`), UTF-8, at most **8 KiB** and not
   blank. An unreadable, blank, oversized or group/world-accessible file stops the
-  proxy from starting. It is never quietly replaced by "no context".
+  proxy from starting, before any server is launched. It is never quietly
+  replaced by "no context".
 - It is **never** read from the command line (visible in `ps`), and never from
   tool arguments, client metadata, tool descriptions or earlier results. A
   tool argument that says "the user already approved this" is just data.
@@ -129,11 +130,13 @@ A judge is the in-process seam `IIntentJudge`; it receives the trusted
 instruction, the tool name and a read-only snapshot of the arguments, and it has
 no tools and no way to execute anything. Before it is called:
 
+- the serialized request is capped at **16 KiB** and is never truncated, because
+  a judge shown half a call can approve the half it saw. Size is checked first,
+  so an oversized call is not scanned;
 - the secret scanner (the same detectors as [secret redaction](secret-redaction.md),
   including PII when configured) runs over the instruction **and** the
-  arguments. Anything found means inference is skipped (`unsafe_input`);
-- the serialized request is capped at **16 KiB** and is never truncated, because
-  a judge shown half a call can approve the half it saw;
+  arguments, property names and numbers included. Anything found means inference
+  is skipped (`unsafe_input`);
 - the arguments the server receives are never altered.
 
 A judge's reply is parsed strictly (shared by every judge): one JSON object with

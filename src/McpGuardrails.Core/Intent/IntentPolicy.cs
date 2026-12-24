@@ -156,6 +156,14 @@ public sealed record IntentPolicy
             return;
         }
 
+        // A misspelt 'mode' would otherwise send the question somewhere else.
+        if (Approval.UnknownKeys is { Count: > 0 } unknown)
+        {
+            throw new PolicyException(
+                $"'intent.approval' has an unknown key '{unknown.Keys.First()}'. " +
+                "Use mode, timeout_s, on_timeout or prompt.");
+        }
+
         Approval.Validate("intent");
 
         // Silence is not consent, and here least of all: the gate only asks when

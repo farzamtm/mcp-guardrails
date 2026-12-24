@@ -205,4 +205,19 @@ public sealed class IntentPolicyTests
     [InlineData(IntentStatus.Abandoned, "client_cancelled", false)]
     public void TheClosedTable_AcceptsOnlyWhatAJudgeMayReport(IntentStatus status, string? reason, bool valid) =>
         Assert.Equal(valid, IntentWireNames.IsValidPair(status, reason));
+    [Fact]
+    public void AMisspeltKeyInTheApprovalBlock_IsRefused()
+    {
+        var error = Assert.Throws<PolicyException>(() => PolicyLoader.Parse("""
+            intent:
+              mode: enforce
+              tools: ["*"]
+              provider: fake
+              model: fake-v1
+              approval: { mod: local_ui }
+            """));
+
+        Assert.Contains("'mod'", error.Message);
+    }
+
 }

@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 
 namespace McpGuardrails.Core.Intent;
@@ -24,6 +26,81 @@ public static class IntentRequest
 
     /// <summary>The version of the fixed judge prompt this request shape goes with.</summary>
     public const string PromptVersion = "v1";
+
+    /// <summary>
+    /// False when the arguments are certainly too large for <see cref="MaxBytes"/>,
+    /// decided without copying them.
+    /// </summary>
+    /// <remarks>
+    /// Counts a lower bound of what serializing would write and stops as soon as
+    /// it passes the cap. True is not a promise: <see cref="Build"/> measures the
+    /// real bytes. What it buys is that nothing payload-sized is allocated or
+    /// scanned for a call that could never be sent.
+    /// </remarks>
+    /// <param name="arguments">The live arguments.</param>
+    public static bool CouldFit(IEnumerable<KeyValuePair<string, JsonElement>>? arguments)
+    {
+        var room = MaxBytes;
+
+        foreach (var (name, value) in arguments ?? [])
+        {
+            // The quotes and the colon around a name; escaping only adds to it.
+            room = Spend(value, room - Encoding.UTF8.GetByteCount(name) - 3);
+
+            if (room < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static int Spend(JsonElement element, int room)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                room -= 2;
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (room < 0)
+                    {
+                        break;
+                    }
+
+                    room = Spend(property.Value, room - Least(JsonMarshal.GetRawUtf8PropertyName(property)) - 3);
+                }
+
+                return room;
+
+            case JsonValueKind.Array:
+                room -= 2;
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (room < 0)
+                    {
+                        break;
+                    }
+
+                    room = Spend(item, room);
+                }
+
+                return room;
+
+            case JsonValueKind.Undefined:
+                // Written as null by Snapshot, and has no raw bytes to measure.
+                return room - 4;
+
+            default:
+                return room - Least(JsonMarshal.GetRawUtf8Value(element));
+        }
+    }
+
+    // Unescaped text is written at least as long as it arrived. An escape can
+    // shrink, at most from six bytes ("\u0041") to one.
+    private static int Least(ReadOnlySpan<byte> raw) =>
+        raw.Contains((byte)'\\') ? raw.Length / 6 : raw.Length;
 
     /// <summary>
     /// Serializes the request, or returns null when it would exceed <see cref="MaxBytes"/>.

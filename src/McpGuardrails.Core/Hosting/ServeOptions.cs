@@ -223,7 +223,10 @@ public sealed record ServeOptions(
             throw new ServeOptionsException($"{flag} was given more than once.");
         }
 
-        if (i + 1 >= args.Count || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+        // Blank counts as missing: it is what an unset shell variable expands to,
+        // and no option here means anything when empty.
+        if (i + 1 >= args.Count || string.IsNullOrWhiteSpace(args[i + 1]) ||
+            args[i + 1].StartsWith("--", StringComparison.Ordinal))
         {
             throw new ServeOptionsException($"{flag} needs a value.");
         }

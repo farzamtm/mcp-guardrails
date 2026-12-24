@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace McpGuardrails.Core.Intent;
 
@@ -38,7 +39,13 @@ public static class IntentContextFile
     /// profile-private default location is the launcher's responsibility, as
     /// documented.
     /// </remarks>
-    internal static IntentContext Read(string path, bool checkMode)
+    /// <param name="path">Where the launcher wrote the instruction.</param>
+    /// <param name="checkMode">Whether to require owner-only permissions.</param>
+    /// <param name="opened">
+    /// Runs between the open and the permission check, so a test can swap the
+    /// path there and prove the check follows the open file, not the name.
+    /// </param>
+    internal static IntentContext Read(string path, bool checkMode, Action? opened = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -46,12 +53,15 @@ public static class IntentContextFile
 
         try
         {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            opened?.Invoke();
+
+            // Checked on the handle that is about to be read, not on the path: a
+            // second lookup by name could land on a different file.
             if (checkMode)
             {
-                RequireOwnerOnly(path);
+                RequireOwnerOnly(stream.SafeFileHandle, path);
             }
-
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
             // One byte past the limit is enough to know it is too big, without
             // reading a file somebody pointed at something enormous.
@@ -81,6 +91,10 @@ public static class IntentContextFile
             throw new IntentContextException($"The intent file '{path}' is not valid UTF-8.");
         }
 
+        // Decoding keeps a byte-order mark as U+FEFF, which is not whitespace to
+        // .NET: without this a file holding only a BOM would count as a task.
+        text = text.TrimStart('\uFEFF');
+
         if (string.IsNullOrWhiteSpace(text))
         {
             throw new IntentContextException($"The intent file '{path}' is blank, so there is no instruction to check calls against.");
@@ -93,7 +107,7 @@ public static class IntentContextFile
     /// Refuses a file other users can read or write: a file the agent's account
     /// could have rewritten is not a trusted source.
     /// </summary>
-    private static void RequireOwnerOnly(string path)
+    private static void RequireOwnerOnly(SafeFileHandle file, string path)
     {
         const UnixFileMode others =
             UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
@@ -103,7 +117,7 @@ public static class IntentContextFile
         // Read(string) with OperatingSystem.IsWindows(); the analyzer cannot see
         // through the parameter.
 #pragma warning disable CA1416
-        var mode = File.GetUnixFileMode(path);
+        var mode = File.GetUnixFileMode(file);
 #pragma warning restore CA1416
 
         if ((mode & others) != 0)

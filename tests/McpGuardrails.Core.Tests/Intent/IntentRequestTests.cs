@@ -65,6 +65,40 @@ public sealed class IntentRequestTests
         Assert.Equal(IntentRequest.MaxBytes, IntentRequest.Build("m", IntentContext.Create("x"), "t", fits)!.Length);
     }
 
+    private static bool CouldFit(string json) =>
+        IntentRequest.CouldFit(Json(json).EnumerateObject().ToDictionary(p => p.Name, p => p.Value));
+
+    [Fact]
+    public void WhatCouldFit_IsDecidedBeforeAnythingIsCopied()
+    {
+        var big = new string('a', IntentRequest.MaxBytes);
+        var many = string.Join(',', Enumerable.Repeat("1", IntentRequest.MaxBytes));
+        var members = string.Join(',', Enumerable.Range(0, IntentRequest.MaxBytes).Select(i => $"\"k{i}\":1"));
+
+        Assert.True(CouldFit("""{"a":[1,true,null,{"b":"c\n"}],"d":{}}"""));
+        Assert.False(CouldFit($$"""{"a":"{{big}}"}"""));
+        Assert.False(CouldFit($$"""{"a":{"{{big}}":1} }"""));
+        Assert.False(CouldFit($$"""{"a":[{{many}}]}"""));
+        Assert.False(CouldFit($$"""{"a":{{{members}}} }"""));
+    }
+
+    [Fact]
+    public void EscapesThatShrink_AreNotRejectedEarly()
+    {
+        // Six bytes on the way in, one on the way out: over the cap as received,
+        // well under it as sent.
+        var escaped = string.Concat(Enumerable.Repeat("\\u0041", IntentRequest.MaxBytes / 2));
+
+        Assert.True(CouldFit($$"""{"a":"{{escaped}}"}"""));
+    }
+
+    [Fact]
+    public void NoArgumentsAndUndefinedValues_CouldFit()
+    {
+        Assert.True(IntentRequest.CouldFit(null));
+        Assert.True(IntentRequest.CouldFit(new Dictionary<string, JsonElement> { ["gone"] = default }));
+    }
+
     [Fact]
     public void BuildRejectsNulls()
     {

@@ -302,6 +302,96 @@ public sealed class IntentGateTests
         Assert.Equal("request_too_large", outcome.Audit.Reason);
     }
 
+    [Theory]
+    [InlineData("""{"outer":{"AKIAQQQQQQQQQQQQQQQQ":1}}""")]
+    [InlineData("""{"card":4111111111111111}""")]
+    [InlineData("""{"cards":[1,4111111111111111]}""")]
+    [InlineData("""{"password":123456789}""")]
+    public async Task ASecretInAKeyOrANumber_SkipsInference(string json)
+    {
+        var judge = new ScriptedJudge(IntentAssessment.Matched());
+        var gate = new IntentGate(Policy(), IntentContext.Create(_task), judge, includePii: true);
+
+        var outcome = await Run(gate, facts: Arguments(json));
+
+        Assert.Empty(judge.Requests);
+        Assert.Equal("secret_detected", outcome.Audit!.Reason);
+    }
+
+    [Fact]
+    public async Task OrdinaryKeysNumbersAndLiterals_AreNotSecrets()
+    {
+        var judge = new ScriptedJudge(IntentAssessment.Matched());
+        var gate = new IntentGate(Policy(), IntentContext.Create(_task), judge, includePii: true);
+
+        var outcome = await Run(gate, facts: Arguments("""{"a":{"issue":42},"b":[true,null,"x"]}"""));
+
+        Assert.Equal("match", outcome.Audit!.Status);
+    }
+
+    [Fact]
+    public async Task AnOversizedCall_IsRefusedForItsSize_WithoutBeingScanned()
+    {
+        var judge = new ScriptedJudge(IntentAssessment.Matched());
+        var gate = new IntentGate(Policy(), IntentContext.Create(_task), judge, false);
+
+        // Scanning would report the secret; not scanning reports the size.
+        var outcome = await Run(gate, facts: Facts(
+            body: SecretSamples.AwsAccessKey + " " + new string('a', IntentRequest.MaxBytes)));
+
+        Assert.Equal("request_too_large", outcome.Audit!.Reason);
+    }
+
+    [Fact]
+    public async Task AJudgeThatBlocksBeforeReturning_StillCannotHoldTheCallPastTheDeadline()
+    {
+        using var release = new ManualResetEventSlim();
+        var gate = new IntentGate(
+            Policy(),
+            IntentContext.Create(_task),
+            new ScriptedJudge((_, _, _, _) =>
+            {
+                // Bounded so that a regression fails the test instead of hanging it.
+                release.Wait(TimeSpan.FromSeconds(30));
+                return ValueTask.FromResult(IntentAssessment.Matched());
+            }),
+            false);
+
+        var outcome = await Run(gate);
+        release.Set();
+
+        Assert.Equal("timeout", outcome.Audit!.Status);
+    }
+
+    [Theory]
+    [InlineData("shadow")]
+    [InlineData("enforce")]
+    public async Task AnAnswerThatArrivesAfterTheClientLeft_IsAbandoned(string mode)
+    {
+        using var scope = GuardrailsCallScope.Begin();
+        using var cancel = new CancellationTokenSource();
+        var judge = new ScriptedJudge((_, _, _, _) =>
+        {
+            cancel.Cancel();
+            return ValueTask.FromResult(IntentAssessment.Mismatched("action_changed"));
+        });
+        var gate = new IntentGate(Policy(mode), IntentContext.Create(_task), judge, false);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await Run(gate, token: cancel.Token));
+
+        Assert.Equal("abandoned", scope.Intent!.Status);
+        Assert.False(scope.Intent.ApprovalAdded);
+    }
+
+    private static ToolCallFacts Arguments(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        return new ToolCallFacts(
+            "gh__comment",
+            document.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone()));
+    }
+
     [Fact]
     public async Task NoArguments_AreSentAsAnEmptyObject()
     {

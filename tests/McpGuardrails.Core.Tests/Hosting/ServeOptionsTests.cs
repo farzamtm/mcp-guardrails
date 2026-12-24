@@ -41,6 +41,14 @@ public sealed class ServeOptionsTests
     }
 
     [Theory]
+    [InlineData("--intent-file", "")]
+    [InlineData("--intent-file", "  ")]
+    [InlineData("--bind", "")]
+    public void ABlankValue_IsAMissingValue(string flag, string value) =>
+        Assert.Contains("needs a value", Assert.Throws<ServeOptionsException>(
+            () => ServeOptions.Parse([flag, value], null)).Message, StringComparison.Ordinal);
+
+    [Theory]
     [InlineData("--port 8080")]
     [InlineData("--bind 127.0.0.1")]
     [InlineData("--transport stdio --port 8080")]

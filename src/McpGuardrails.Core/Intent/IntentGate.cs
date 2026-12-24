@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using McpGuardrails.Core.Pipeline;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
@@ -88,6 +89,10 @@ public sealed class IntentGate
         try
         {
             assessment = await AssessAsync(facts, cancellationToken);
+
+            // An answer that was already complete is returned without anyone
+            // looking at the token, and the client may have hung up meanwhile.
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
@@ -132,16 +137,25 @@ public sealed class IntentGate
             return new IntentAssessment(IntentStatus.MissingContext, IntentWireNames.NoTrustedInstruction, model);
         }
 
-        var arguments = IntentRequest.Snapshot(facts.Arguments);
-
-        if (ContainsSecret(_context, arguments))
-        {
-            return new IntentAssessment(IntentStatus.UnsafeInput, IntentWireNames.SecretDetected, model);
-        }
-
-        if (IntentRequest.Build(model, _context, facts.ToolName, arguments) is null)
+        // Size before anything else: copying and scanning a payload that can
+        // never be sent is work the caller chooses the cost of, and none of it is
+        // under the deadline.
+        if (!IntentRequest.CouldFit(facts.Arguments))
         {
             return new IntentAssessment(IntentStatus.UnsafeInput, IntentWireNames.RequestTooLarge, model);
+        }
+
+        var context = _context;
+        var arguments = IntentRequest.Snapshot(facts.Arguments);
+
+        if (IntentRequest.Build(model, context, facts.ToolName, arguments) is null)
+        {
+            return new IntentAssessment(IntentStatus.UnsafeInput, IntentWireNames.RequestTooLarge, model);
+        }
+
+        if (IsSecret(context.Instruction, null) || ContainsSecret(arguments, null))
+        {
+            return new IntentAssessment(IntentStatus.UnsafeInput, IntentWireNames.SecretDetected, model);
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -149,11 +163,18 @@ public sealed class IntentGate
 
         try
         {
-            // WaitAsync as well as the token: a judge that ignores cancellation
-            // must still not hold the call past the deadline.
-            var answer = await _judge
-                .AssessAsync(_context, facts.ToolName, arguments, deadline.Token)
-                .AsTask()
+            // Started on its own thread: a judge that blocks before returning its
+            // task (native inference does) would otherwise hold this one, and the
+            // wait below would never be reached. LongRunning, so a stuck judge
+            // does not eat the thread pool. WaitAsync as well as the token: a
+            // judge that ignores cancellation must still not hold the call.
+            var answer = await Task.Factory
+                .StartNew(
+                    () => _judge.AssessAsync(context, facts.ToolName, arguments, deadline.Token).AsTask(),
+                    deadline.Token,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default)
+                .Unwrap()
                 .WaitAsync(deadline.Token);
 
             return Checked(answer, model);
@@ -175,16 +196,26 @@ public sealed class IntentGate
             ? answer with { ModelRevision = answer.ModelRevision ?? model }
             : IntentAssessment.Invalid(IntentWireNames.UnknownValue, model);
 
-    private bool ContainsSecret(IntentContext context, System.Text.Json.JsonElement arguments)
+    /// <remarks>
+    /// Its own walk rather than <see cref="SecretScanner.RedactJson"/>, which
+    /// leaves keys and numbers alone so as not to rewrite them. Nothing is
+    /// rewritten here, and a credential used as a key or a card number sent as a
+    /// number would reach the judge all the same.
+    /// </remarks>
+    private bool ContainsSecret(JsonElement element, string? propertyName) => element.ValueKind switch
     {
-        if (!SecretScanner.Scan(context.Instruction, null, _includePii).IsClean)
-        {
-            return true;
-        }
+        JsonValueKind.Object => element.EnumerateObject().Any(
+            property => IsSecret(property.Name, null) || ContainsSecret(property.Value, property.Name)),
 
-        return arguments.EnumerateObject().Any(
-            property => !SecretScanner.RedactJson(property.Value, property.Name, _includePii).Report.IsClean);
-    }
+        // Items inherit the array's key, as they do in the redactor.
+        JsonValueKind.Array => element.EnumerateArray().Any(item => ContainsSecret(item, propertyName)),
+        JsonValueKind.String => IsSecret(element.GetString()!, propertyName),
+        JsonValueKind.Number => IsSecret(element.GetRawText(), propertyName),
+        _ => false,
+    };
+
+    private bool IsSecret(string value, string? propertyName) =>
+        !SecretScanner.Scan(value, propertyName, _includePii).IsClean;
 
     /// <remarks>
     /// The rule an approver and the audit log see is the original one when there

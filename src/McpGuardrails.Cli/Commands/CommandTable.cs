@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Hosting;
 using McpGuardrails.Core.Text;
 
 namespace McpGuardrails.Cli.Commands;
@@ -52,7 +53,7 @@ internal static class CommandTable
         // table: 'pins accept fs import' names a tool called import, and must
         // not run the import command.
         var command = _commands
-            .Select(entry => (entry.Create, Index: Array.IndexOf(args, entry.Name)))
+            .Select(entry => (entry.Create, Index: CommandLine.IndexOfCommand(args, entry.Name)))
             .Where(entry => entry.Index >= 0)
             .OrderBy(entry => entry.Index)
             .Select(entry => entry.Create())

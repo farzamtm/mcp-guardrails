@@ -3292,6 +3292,25 @@ def run_intent_phase() -> tuple[int, list[str]]:
             "intent: a task file other users can read stops the proxy from starting",
         )
 
+    # Refused before anything starts: no server connected, nothing pinned and
+    # nothing audited. A file called "scan" is a file, not the scan command.
+    untouched = [f"{INTENT_DIR}/refused-audit.jsonl", f"{INTENT_DIR}/refused-pins.json"]
+    for path in untouched:
+        if os.path.exists(path):
+            os.remove(path)
+    refused = run_cli(
+        ["--intent-file", "scan"],
+        {**env, "GUARDRAILS_AUDIT": untouched[0], "GUARDRAILS_PINS": untouched[1]},
+    )
+    check.expect(
+        refused.returncode == 2 and "Cannot read the intent file" in refused.stderr,
+        "intent: an unreadable task file is refused, even one named like a command",
+    )
+    check.expect(
+        not any(os.path.exists(path) for path in untouched),
+        "intent: a refused task file leaves no audit line and no pin behind",
+    )
+
     refused = run_cli(["--transport", "http", "--intent-file", INTENT_FILE], env)
     check.expect(
         refused.returncode != 0 and "only applies to stdio" in refused.stderr,

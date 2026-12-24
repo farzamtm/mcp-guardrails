@@ -3,7 +3,6 @@ using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Hosting;
-using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.LocalUi;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Pipeline;
@@ -270,22 +269,8 @@ internal sealed class ServeCommand : ICliCommand
             document.EffectiveScanners.EffectiveSecrets,
             WebhookApprovalChannel.CreateHandler);
 
-        // The intent gate, if the policy enables one. Its context is read here,
-        // once, before the first call is accepted: a file that cannot be used is
-        // fatal, because a launcher that passed one believes calls are checked.
-        IntentStartup intent;
-        try
-        {
-            intent = IntentStartup.Create(
-                document.EffectiveIntent,
-                serve.IntentFile,
-                document.EffectiveScanners.EffectiveSecrets.IncludePii);
-        }
-        catch (IntentContextException ex)
-        {
-            throw new CommandFailedException(2, ex.Message);
-        }
-
+        // The intent gate was built by the shared startup; only serving warns.
+        var intent = startup.Intent;
         var intentLog = startup.LoggerFactory.CreateLogger("McpGuardrails.Intent");
         foreach (var warning in intent.Warnings)
         {
