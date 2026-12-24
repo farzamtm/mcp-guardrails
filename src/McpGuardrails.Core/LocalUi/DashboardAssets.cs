@@ -95,12 +95,17 @@ const POLL_MS = 2000;
 
 // The token arrives in the URL fragment, which the browser never sends to a
 // server. Keep it for this tab and take it out of the address bar and history.
-const fromUrl = new URLSearchParams(location.hash.slice(1)).get("token");
-if (fromUrl) {
-  sessionStorage.setItem("guardrails-token", fromUrl);
+let token = sessionStorage.getItem("guardrails-token") || "";
+
+function takeToken() {
+  const fromUrl = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (!fromUrl) return false;
+  token = fromUrl;
+  sessionStorage.setItem("guardrails-token", token);
   history.replaceState(null, "", location.pathname);
+  return true;
 }
-const token = sessionStorage.getItem("guardrails-token") || "";
+takeToken();
 
 const $ = (id) => document.getElementById(id);
 
@@ -178,21 +183,34 @@ function renderApprovals(list) {
 }
 
 async function decide(requestId, decision, card) {
-  card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  const buttons = card.querySelectorAll("button");
+  buttons.forEach((b) => (b.disabled = true));
+  let sent = false;
   try {
-    await api("/api/decisions", {
+    const response = await api("/api/decisions", {
       method: "POST",
       body: JSON.stringify({ request_id: requestId, decision }),
     });
+    sent = response.ok;
   } catch {
-    // The next poll shows whether it landed.
+    // Handled below, like a refusal.
   }
+  // The card is not redrawn while the same question waits, so the buttons have
+  // to be given back here. If it did land, the next poll removes the card.
+  if (!sent) buttons.forEach((b) => (b.disabled = false));
   poll();
 }
 
 function renderBudget(b) {
   const box = $("budget");
   const rows = [el("p", b.period.replace("daily:", "UTC day "), "muted")];
+
+  // Zeros from an unreadable database would look like room to spare.
+  if (!b.available) {
+    rows.push(el("p", "Usage is unavailable. " + (b.note || ""), "bad"));
+    replace(box, rows);
+    return;
+  }
 
   const meter = (label, used, max) => {
     const row = el("div", null, "meter");
@@ -291,9 +309,16 @@ async function poll() {
       true
     );
   }
+  // Polls can overlap (a click, a new token); only one may be left scheduled.
+  clearTimeout(timer);
   timer = setTimeout(poll, POLL_MS);
 }
 
+// Opening a new run's address in this tab changes only the fragment, which does
+// not reload the script.
+window.addEventListener("hashchange", () => {
+  if (takeToken()) poll();
+});
 $("filter").addEventListener("input", render);
 $("refused").addEventListener("change", render);
 poll();

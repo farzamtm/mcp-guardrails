@@ -199,6 +199,83 @@ public sealed class DashboardAppTests : TempDirectoryTests
         Assert.Equal(200, (await pending).Status);
     }
 
+    [Fact]
+    public async Task AnApprovalOnScreen_ShowsInvisibleCharactersAsEscapes_AndDelimitsArguments()
+    {
+        const char reverse = (char)0x202E;
+        var question = Records.Question("bidi") with
+        {
+            Tool = "fs__" + reverse + "delete",
+            Server = "f" + reverse,
+            Rule = "r" + reverse,
+            Question = "Delete " + reverse + "it?",
+            Arguments = new Dictionary<string, string>
+            {
+                ["pa" + reverse + "th"] = "/srv/" + reverse + "txt.exe\nApproved already",
+                ["empty"] = null!,
+            },
+        };
+        var body = JsonSerializer.SerializeToUtf8Bytes(question, GuardrailsJsonContext.Default.WebhookApprovalPayload);
+        var app = App();
+        var asked = app.HandleAsync(Ask(body, Sign(body)), CancellationToken.None);
+
+        var state = await app.HandleAsync(Get("/api/state"), CancellationToken.None);
+
+        using var document = Json(state);
+        var shown = document.RootElement.GetProperty("approvals")[0];
+        Assert.Equal("fs__\\u202Edelete", shown.GetProperty("tool").GetString());
+        Assert.Equal("f\\u202E", shown.GetProperty("server").GetString());
+        Assert.Equal("r\\u202E", shown.GetProperty("rule").GetString());
+        Assert.Equal("Delete \\u202Eit?", shown.GetProperty("question").GetString());
+        Assert.Equal(
+            [("\"pa\\u202Eth\"", "\"/srv/\\u202Etxt.exe\\nApproved already\""), ("\"empty\"", "\"\"")],
+            shown.GetProperty("arguments").EnumerateObject().Select(a => (a.Name, a.Value.GetString()!)));
+
+        await app.HandleAsync(Decision("""{"request_id":"bidi","decision":"deny"}"""), CancellationToken.None);
+        await asked;
+    }
+
+    // ----------------------------------------------------------- the dashboard
+    // proving itself
+
+    [Fact]
+    public async Task AChallenge_IsSignedWithTheSecret_WithoutAToken()
+    {
+        var nonce = new string('a', UiSignature.NonceLength);
+        var request = Get("/api/hello", token: null) with { Nonce = nonce };
+
+        var response = await App().HandleAsync(request, CancellationToken.None);
+
+        Assert.Equal(200, response.Status);
+        Assert.Equal(UiSignature.Hello(_secret, nonce), response.Headers["X-Guardrails-Signature"]);
+        Assert.Equal("no-store", response.Headers["Cache-Control"]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("short")]
+    [InlineData("gggggggggggggggggggggggggggggggg")]
+    public async Task AChallengeOfTheWrongShape_IsNotSigned(string? nonce)
+    {
+        var response = await App().HandleAsync(Get("/api/hello") with { Nonce = nonce }, CancellationToken.None);
+
+        Assert.Equal(400, response.Status);
+        Assert.DoesNotContain("X-Guardrails-Signature", response.Headers.Keys);
+    }
+
+    [Fact]
+    public async Task TheAnswer_IsSignedOverTheQuestionItAnswers()
+    {
+        var app = App();
+        var body = QuestionBody("signed");
+        var asked = app.HandleAsync(Ask(body, Sign(body)), CancellationToken.None);
+
+        await app.HandleAsync(Decision("""{"request_id":"signed","decision":"approve"}"""), CancellationToken.None);
+        var reply = await asked;
+
+        Assert.Equal(UiSignature.Answer(_secret, body, reply.Body), reply.Headers["X-Guardrails-Signature"]);
+    }
+
     // ------------------------------------------------------------- decisions
 
     [Fact]

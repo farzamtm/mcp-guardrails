@@ -65,4 +65,7 @@ The page is a few hundred lines of script with no framework and no build step,
 compiled into the binary as text, and it never turns data into markup: the audit
 log is attacker-influenced (tool names, reasons), so the safe design is the one
 where there is nothing to escape. The token travels in the URL fragment because
-a fragment is the one part of an address a browser never sends anywhere.
+a fragment is the one part of an address a browser never sends anywhere. The
+proxy does not trust the port it finds in `ui.json` either: the file can outlive
+its dashboard, so the dashboard has to sign a fresh challenge before it is asked
+anything, and sign its answer over the question.

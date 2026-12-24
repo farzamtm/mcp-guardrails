@@ -56,6 +56,25 @@ public sealed class BudgetViewTests : TempDirectoryTests
         Assert.NotNull(usage.Note);
     }
 
+    [Theory]
+    [InlineData(true)] // a directory where the database should be
+    [InlineData(false)] // not a path at all
+    public void APathThatIsNotADatabase_IsNotReportedAsNothingSpent(bool directory)
+    {
+        var usage = BudgetView.Read(directory ? Directory : "", limits: null, new FixedClock(_now));
+
+        Assert.False(usage.Available);
+        Assert.NotNull(usage.Note);
+    }
+
+    [Fact]
+    public void ADatabaseInADirectoryThatDoesNotExist_MeansNothingSpent()
+    {
+        var usage = BudgetView.Read(Path.Combine(PathOf("nowhere"), "budgets.db"), limits: null, new FixedClock(_now));
+
+        Assert.True(usage.Available);
+    }
+
     [Fact]
     public void ADatabaseThatCannotBeRead_IsReportedNotThrown()
     {

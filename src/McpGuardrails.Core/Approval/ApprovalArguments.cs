@@ -51,7 +51,7 @@ public static class ApprovalArguments
     /// </remarks>
     private static readonly JavaScriptEncoder _encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
 
-    /// <summary>Shortens arguments to what an approver needs to see.</summary>
+    /// <summary>Redacts and shortens arguments to what an approver needs to see.</summary>
     /// <param name="arguments">The arguments the agent sent, if any.</param>
     /// <param name="secrets">
     /// The secret scanner's settings, for whether personal data is redacted too.
@@ -64,7 +64,10 @@ public static class ApprovalArguments
     /// an operator who turned it on has said personal data must not leave the
     /// proxy, and an approval channel is a way out like any other. Redacted before
     /// the cut, so truncation cannot leave half a key the detectors no longer
-    /// recognise.
+    /// recognise. Names get the same treatment as values: the model chooses them
+    /// too, so a "parameter name" can carry a key as easily as its value can. Two
+    /// names that redact or cut to the same text are numbered, so neither
+    /// argument disappears.
     /// </remarks>
     public static IReadOnlyDictionary<string, string>? Summarize(
         IReadOnlyDictionary<string, JsonElement>? arguments,
@@ -81,7 +84,14 @@ public static class ApprovalArguments
 
         foreach (var (name, value) in arguments)
         {
-            summary[name] = Truncate(SecretScanner.RedactForDisplay(value, name, secrets.IncludePii));
+            var shownName = Truncate(SecretScanner.Redact(name, secrets.IncludePii).Text);
+            var shownValue = Truncate(SecretScanner.RedactForDisplay(value, name, secrets.IncludePii));
+
+            var key = shownName;
+            for (var number = 2; !summary.TryAdd(key, shownValue); number++)
+            {
+                key = string.Create(CultureInfo.InvariantCulture, $"{shownName} ({number})");
+            }
         }
 
         return summary;
@@ -107,22 +117,18 @@ public static class ApprovalArguments
             return request.Question;
         }
 
-        return $"{request.Question}\n\n{Label}\n{Render(Summarize(request.Arguments, secrets)!, secrets.IncludePii)}";
+        return $"{request.Question}\n\n{Label}\n{Render(Summarize(request.Arguments, secrets)!)}";
     }
 
     /// <summary>Renders a summary as one line of JSON, within the length bound.</summary>
-    internal static string Render(IReadOnlyDictionary<string, string> summary, bool includePii)
+    internal static string Render(IReadOnlyDictionary<string, string> summary)
     {
         var json = new StringBuilder("{");
         var shown = 0;
 
         foreach (var (name, value) in summary)
         {
-            // Names are as model-controlled as values, so they get the same
-            // redaction, cut and escaping - a "parameter name" is free text too.
-            var pair =
-                $"\"{Encode(Truncate(SecretScanner.Redact(name, includePii).Text))}\": " +
-                $"\"{Encode(value)}\"";
+            var pair = $"{Quote(name)}: {Quote(value)}";
 
             var separator = shown == 0 ? "" : ", ";
 
@@ -148,6 +154,9 @@ public static class ApprovalArguments
             ? json.ToString()
             : json.Append(CultureInfo.InvariantCulture, $" ({hidden} more not shown)").ToString();
     }
+
+    /// <summary>The text as a quoted JSON string with every invisible character escaped.</summary>
+    internal static string Quote(string text) => $"\"{Encode(text)}\"";
 
     private static string Encode(string text)
     {

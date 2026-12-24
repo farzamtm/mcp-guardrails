@@ -5,6 +5,7 @@ using System.Text.Json;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Serialization;
+using McpGuardrails.Core.Text;
 
 namespace McpGuardrails.Core.LocalUi;
 
@@ -29,6 +30,7 @@ public sealed record DashboardOptions(
 /// <param name="Token">The <c>X-Guardrails-Token</c> header, or null.</param>
 /// <param name="Signature">The <c>X-Guardrails-Signature</c> header, or null.</param>
 /// <param name="Body">The request body.</param>
+/// <param name="Nonce">The <c>X-Guardrails-Nonce</c> header, or null.</param>
 public sealed record DashboardRequest(
     string Method,
     string Path,
@@ -36,7 +38,8 @@ public sealed record DashboardRequest(
     int LocalPort,
     string? Token,
     string? Signature,
-    byte[] Body);
+    byte[] Body,
+    string? Nonce = null);
 
 /// <summary>What to send back.</summary>
 public sealed record DashboardResponse(
@@ -58,8 +61,10 @@ public sealed record DashboardResponse(
 /// prints in the URL's fragment, so it is never sent to a server, a log or a
 /// <c>Referer</c>: another local user, or a web page poking at the port, cannot
 /// read the audit view or answer an approval. A <b>proxy</b> has the HMAC secret
-/// from the rendezvous file and signs each question with it. <b>Anyone</b> may
-/// fetch the page's own static files, which hold nothing.</para>
+/// from the rendezvous file, signs each question with it, and is given signed
+/// answers back. <b>Anyone</b> may fetch the page's own static files, which hold
+/// nothing, and have a random challenge signed, which proves this dashboard holds
+/// the secret without revealing it.</para>
 ///
 /// <para>The <c>Host</c> check is the third layer: a DNS-rebinding page reaches
 /// the port under its own name, and is refused before anything is looked at.</para>
@@ -120,6 +125,7 @@ public sealed class DashboardApp
             ("GET", "/app.css") => Text(200, "text/css; charset=utf-8", DashboardAssets.Style),
             ("GET", "/api/state") => TokenIsRight(request) ? State() : Unauthorized(),
             ("POST", "/api/decisions") => TokenIsRight(request) ? Decide(request) : Unauthorized(),
+            ("GET", UiEndpoint.HelloPath) => Hello(request),
             ("POST", UiEndpoint.ApprovalsPath) => await AskAsync(request, cancellationToken),
             _ => Text(404, "text/plain; charset=utf-8", "Not found."),
         };
@@ -134,10 +140,37 @@ public sealed class DashboardApp
             Audit = audit,
             Findings = AuditTail.Count(audit.Rows),
             Budget = BudgetView.Read(_options.BudgetDatabasePath, _options.DailyLimits, _clock),
-            Approvals = _inbox.Snapshot(),
+            Approvals = [.. _inbox.Snapshot().Select(ForDisplay)],
         };
 
         return Respond(200, "application/json", JsonSerializer.SerializeToUtf8Bytes(state, GuardrailsJsonContext.Default.DashboardState));
+    }
+
+    // The page's copy only: the inbox keeps what was asked, and the request id is
+    // untouched so an answer still finds its question.
+    private static WebhookApprovalPayload ForDisplay(WebhookApprovalPayload question) => question with
+    {
+        Tool = VisibleText.Escape(question.Tool),
+        Server = VisibleText.Escape(question.Server),
+        Rule = VisibleText.Escape(question.Rule),
+        Question = VisibleText.Escape(question.Question),
+        // Quoted and escaped as the client's approval dialog shows them, so a
+        // value cannot pass itself off as part of the page.
+        Arguments = question.Arguments?.ToDictionary(
+            argument => ApprovalArguments.Quote(argument.Key),
+            argument => ApprovalArguments.Quote(argument.Value ?? ""),
+            StringComparer.Ordinal),
+    };
+
+    private DashboardResponse Hello(DashboardRequest request)
+    {
+        // Only the shape a proxy sends, so this signs as little as it can.
+        if (request.Nonce is not { Length: UiSignature.NonceLength } nonce || !nonce.All(char.IsAsciiHexDigit))
+        {
+            return Text(400, "text/plain; charset=utf-8", "Expected a challenge.");
+        }
+
+        return Signed(200, "text/plain; charset=utf-8", [], UiSignature.Hello(_options.ApprovalSecret, nonce));
     }
 
     private DashboardResponse Decide(DashboardRequest request)
@@ -168,7 +201,7 @@ public sealed class DashboardApp
         // Verified over the raw bytes before they are parsed, as a receiver of
         // the webhook protocol is told to.
         var expected = "sha256=" + Convert.ToHexStringLower(HMACSHA256.HashData(_options.ApprovalSecret, request.Body));
-        if (!Equal(request.Signature, expected))
+        if (!UiSignature.Matches(request.Signature, expected))
         {
             return Unauthorized();
         }
@@ -209,8 +242,14 @@ public sealed class DashboardApp
             new WebhookApprovalAnswer { RequestId = question.RequestId, Decision = answer ? "approve" : "deny" },
             GuardrailsJsonContext.Default.WebhookApprovalAnswer);
 
-        return Respond(200, "application/json", body);
+        return Signed(200, "application/json", body, UiSignature.Answer(_options.ApprovalSecret, request.Body, body));
     }
+
+    private static DashboardResponse Signed(int status, string contentType, byte[] body, string signature) =>
+        new(status, contentType, body, new Dictionary<string, string>(_securityHeaders)
+        {
+            [WebhookApprovalChannel.SignatureHeader] = signature,
+        });
 
     /// <summary>
     /// Whether the request names this machine's loopback address and the port it
@@ -226,14 +265,7 @@ public sealed class DashboardApp
         && IPAddress.TryParse(uri.IdnHost, out var address)
         && IPAddress.IsLoopback(address);
 
-    private bool TokenIsRight(DashboardRequest request) => Equal(request.Token, _options.Token);
-
-    // Constant-time: the token and the signature are what stand between a
-    // local attacker and the approvals, and a comparison that returns at the
-    // first wrong byte tells them how many they have right.
-    private static bool Equal(string? supplied, string expected) =>
-        supplied is not null
-        && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(expected));
+    private bool TokenIsRight(DashboardRequest request) => UiSignature.Matches(request.Token, _options.Token);
 
     private static DashboardResponse Unauthorized() => Text(401, "text/plain; charset=utf-8", "Unauthorized.");
 

@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1439,6 +1440,7 @@ def main() -> int:
     # the loopback host check, and an approval asked and answered through it.
     print("\n--- local dashboard ---")
     failures += run_ui_phase()
+    failures += run_dispatch_check()
 
     # Phase 17: OAuth access tokens over HTTP, from a fixture authorization
     # server - discovery, the 401 challenge, scopes, principals in policy,
@@ -3400,6 +3402,55 @@ def ui_request(
         connection.close()
 
 
+def ui_signature(secret: bytes, label: bytes, data: bytes) -> str:
+    """The dashboard's proof that it holds the secret."""
+    return "sha256=" + hmac.new(secret, label + data, hashlib.sha256).hexdigest()
+
+
+def run_page_test(script: bytes) -> int:
+    """Runs the served page script against a stand-in browser."""
+    path = f"{UI_DIR}/app.js"
+    with open(path, "wb") as handle:
+        handle.write(script)
+    harness = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page_test.js")
+    result = subprocess.run(
+        ["node", harness, path],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    print(result.stdout, end="")
+    check = Checker()
+    check.expect(
+        result.returncode == 0,
+        f"ui: the page script behaves ({result.stderr.strip()})",
+    )
+    return check.failures
+
+
+def run_dispatch_check() -> int:
+    """A flag's value that spells a command name is still only a value."""
+    check = Checker()
+    directory = f"{SANDBOX}/dispatch"
+    os.makedirs(directory, exist_ok=True)
+    # No file of that name: the proxy has to say so, not start a dashboard.
+    result = subprocess.run(
+        [os.path.abspath(BIN), "--servers", "ui"],
+        cwd=directory,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "GUARDRAILS_UI_FILE": f"{directory}/ui.json"},
+    )
+    check.expect(
+        result.returncode != 0 and "Dashboard:" not in result.stdout,
+        "ui: '--servers ui' names a file and does not start the dashboard",
+    )
+    return check.failures
+
+
 def run_ui_phase() -> int:
     """`ui` serves the page, hides what calls carried and brokers an approval."""
     os.makedirs(UI_DIR, exist_ok=True)
@@ -3426,8 +3477,15 @@ def run_ui_phase() -> int:
     with open(audit, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(record) + "\n")
 
+    # Kestrel configuration that would add a listener on every interface, if the
+    # dashboard read any.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        public_port = probe.getsockname()[1]
+
     env = {
         **os.environ,
+        "Kestrel__Endpoints__Public__Url": f"http://0.0.0.0:{public_port}",
         "GUARDRAILS_AUDIT": audit,
         "GUARDRAILS_UI_FILE": rendezvous,
         "GUARDRAILS_BUDGET_DB": f"{UI_DIR}/budgets.db",
@@ -3462,6 +3520,15 @@ def run_ui_phase() -> int:
             "default-src 'none'" in headers.get("Content-Security-Policy", ""),
             "ui: the page carries a strict content security policy",
         )
+
+        with socket.socket() as probe:
+            check.expect(
+                probe.connect_ex(("127.0.0.1", public_port)) != 0,
+                "ui: Kestrel configuration cannot add another listener",
+            )
+
+        status, _, script = ui_request(base, "/app.js")
+        check.failures += run_page_test(script)
 
         status, _, _ = ui_request(base, "/api/state")
         check.expect(status == 401, f"ui: the state needs the token (got {status})")
@@ -3534,10 +3601,20 @@ def run_ui_phase() -> int:
             f"ui: a question with a bad signature is refused (got {status})",
         )
 
+        nonce = "0123456789abcdef" * 2
+        status, headers, _ = ui_request(
+            base, "/api/hello", headers={"X-Guardrails-Nonce": nonce}
+        )
+        expected = ui_signature(secret, b"mcp-guardrails/ui-hello/v1\n", nonce.encode())
+        check.expect(
+            status == 200 and headers.get("X-Guardrails-Signature") == expected,
+            "ui: the dashboard proves it holds the secret",
+        )
+
         answer: dict = {}
 
         def ask() -> None:
-            code, _, reply = ui_request(
+            code, sent, reply = ui_request(
                 base,
                 "/api/approvals",
                 method="POST",
@@ -3546,6 +3623,11 @@ def run_ui_phase() -> int:
             )
             answer["status"] = code
             answer["body"] = json.loads(reply) if code == 200 else None
+            answer["signed"] = sent.get("X-Guardrails-Signature") == ui_signature(
+                secret,
+                b"mcp-guardrails/ui-answer/v1\n",
+                hashlib.sha256(question).digest() + reply,
+            )
 
         asker = threading.Thread(target=ask)
         asker.start()
@@ -3580,6 +3662,29 @@ def run_ui_phase() -> int:
             and answer.get("body") == {"request_id": "smoke-1", "decision": "approve"},
             "ui: the asking proxy receives the person's answer",
         )
+        check.expect(answer.get("signed") is True, "ui: the answer is signed")
+
+        # A question still waiting when the dashboard is stopped is withdrawn at
+        # once, rather than holding the shutdown until its timeout. Windows has
+        # no signal that stops a process gracefully from here.
+        if os.name != "nt":
+            answer.clear()
+            asker = threading.Thread(target=ask)
+            asker.start()
+            waiting = []
+            deadline = time.time() + 20
+            while time.time() < deadline and not waiting:
+                _, _, raw = ui_request(base, "/api/state", token=token)
+                waiting = json.loads(raw).get("approvals", [])
+                time.sleep(0.1)
+            process.terminate()
+            # Well inside the host's 30 second shutdown timeout.
+            asker.join(timeout=10)
+            status = answer.get("status")
+            check.expect(
+                status == 408,
+                f"ui: stopping withdraws waiting questions (got {status})",
+            )
     finally:
         process.terminate()
         try:

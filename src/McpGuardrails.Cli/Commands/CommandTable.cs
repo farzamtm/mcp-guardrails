@@ -46,18 +46,21 @@ internal static class CommandTable
         ("ui", () => new UiCommand()),
     ];
 
+    // The flags whose next argument is theirs: 'ui' in '--servers ui' is a file's
+    // name, and must not turn a proxy into a dashboard.
+    private static readonly HashSet<string> _valueFlags = new(StringComparer.Ordinal)
+    {
+        "--bind", "--client", "--command", "--from", "--header", "--pack", "--path", "--policy",
+        "--port", "--servers", "--timeout", "--transport", "--url", "-o",
+    };
+
     /// <summary>Runs the named subcommand, or serves when none is named.</summary>
     public static async Task<int> RunAsync(string[] args)
     {
         // The command named earliest on the line wins, not the first in the
         // table: 'pins accept fs import' names a tool called import, and must
         // not run the import command.
-        var command = _commands
-            .Select(entry => (entry.Create, Index: Array.IndexOf(args, entry.Name)))
-            .Where(entry => entry.Index >= 0)
-            .OrderBy(entry => entry.Index)
-            .Select(entry => entry.Create())
-            .FirstOrDefault() ?? new ServeCommand();
+        var command = Find(args);
 
         try
         {
@@ -73,5 +76,27 @@ internal static class CommandTable
             await Console.Error.WriteLineAsync(TerminalText.PrintableLines(ex.Message));
             return ex.ExitCode;
         }
+    }
+
+    private static ICliCommand Find(string[] args)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (_valueFlags.Contains(args[i]))
+            {
+                i++;
+                continue;
+            }
+
+            foreach (var (name, create) in _commands)
+            {
+                if (name == args[i])
+                {
+                    return create();
+                }
+            }
+        }
+
+        return new ServeCommand();
     }
 }

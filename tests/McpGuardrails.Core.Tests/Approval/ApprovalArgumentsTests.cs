@@ -307,6 +307,26 @@ public sealed class ApprovalArgumentsTests
     }
 
     [Fact]
+    public void Summarize_RedactsAndCutsNames_KeepingArgumentsWhoseNamesThenCollide()
+    {
+        // The summary is what a webhook and the dashboard are sent, so the names
+        // in it have to be safe on their own, not only once rendered.
+        var cut = new string('n', ApprovalArguments.MaxArgumentLength);
+        var other = SecretSamples.AwsAccessKey[..^1] + "Q";
+
+        var summary = Summarize(TestArguments.From($$"""
+            {"{{SecretSamples.AwsAccessKey}}": "first", "{{other}}": "second", "{{cut}}-more": "third"}
+            """))!;
+
+        Assert.Equal(["first", "second", "third"], summary.Values);
+        var names = summary.Keys.ToList();
+        Assert.DoesNotContain(names, name => name.Contains(SecretSamples.AwsAccessKey, StringComparison.Ordinal));
+        Assert.DoesNotContain(names, name => name.Contains(other, StringComparison.Ordinal));
+        Assert.Equal(names[0] + " (2)", names[1]);
+        Assert.EndsWith("more characters)", names[2], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Describe_RedactsAndCutsArgumentNames_BecauseTheyAreFreeTextToo()
     {
         var name = SecretSamples.AwsAccessKey + " " + new string('n', ApprovalArguments.MaxArgumentLength);
@@ -329,7 +349,7 @@ public sealed class ApprovalArgumentsTests
             _ => new string('v', 100),
             StringComparer.Ordinal);
 
-        var rendered = ApprovalArguments.Render(summary, includePii: false);
+        var rendered = ApprovalArguments.Render(summary);
         var json = rendered[..(rendered.LastIndexOf('}') + 1)];
 
         using var parsed = JsonDocument.Parse(json);
@@ -350,7 +370,7 @@ public sealed class ApprovalArgumentsTests
             ["content"] = new string('\u0001', ApprovalArguments.MaxRenderedLength / 4),
         };
 
-        Assert.Equal("{} (1 more not shown)", ApprovalArguments.Render(summary, includePii: false));
+        Assert.Equal("{} (1 more not shown)", ApprovalArguments.Render(summary));
     }
 
     [Fact]

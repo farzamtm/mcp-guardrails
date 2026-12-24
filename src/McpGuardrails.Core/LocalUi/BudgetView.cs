@@ -24,13 +24,17 @@ internal static class BudgetView
             Note = note,
         };
 
-        if (!File.Exists(path))
-        {
-            return Usage(true, 0, 0, "Nothing has been charged yet.");
-        }
+        const string unreadable = "The budget database could not be read.";
 
         try
         {
+            // Not File.Exists, which also answers false for a directory or a
+            // file it may not look at, and would report those as nothing spent.
+            if (File.GetAttributes(path).HasFlag(FileAttributes.Directory))
+            {
+                return Usage(false, 0, 0, unreadable);
+            }
+
             // Read-only, so the dashboard can never create the file, add a table
             // to it or alter a counter: it is a window onto the budget, not a
             // second writer to it.
@@ -51,9 +55,13 @@ internal static class BudgetView
                 ? Usage(true, reader.GetInt64(0), reader.GetInt64(1), null)
                 : Usage(true, 0, 0, "Nothing has been charged today.");
         }
-        catch (SqliteException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return Usage(false, 0, 0, "The budget database could not be read.");
+            return Usage(true, 0, 0, "Nothing has been charged yet.");
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Usage(false, 0, 0, unreadable);
         }
     }
 }

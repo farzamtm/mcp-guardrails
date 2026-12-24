@@ -201,7 +201,10 @@ proxy, or stopped and restarted while it keeps running.
 **The wire protocol is the webhook's**, pointed at the UI instead of a
 configured endpoint: the same signed POST, the same `{"request_id",
 "decision"}` reply, the same redaction, correlation check and fail-closed
-rules. A missing or unparsable rendezvous file — or one naming anything other
+rules. On top of it the UI proves it holds the per-run secret, both before the
+question is sent and in its answer (see [ui.md](ui.md#why-it-is-safe-to-leave-open)),
+so an old file naming a port another program now holds approves nothing. A
+missing or unparsable rendezvous file — or one naming anything other
 than plain `http://` to a literal loopback address — means no UI, and the call
 is refused with a message telling the model to have the user run
 `mcp-guardrails ui` and try again. It is never a fallback to asking the

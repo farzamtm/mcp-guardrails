@@ -56,11 +56,14 @@ internal sealed class UiCommand : ICliCommand
             secret,
             token));
 
-        var builder = WebApplication.CreateSlimBuilder();
+        // An empty builder reads no configuration at all. An explicit Listen
+        // beats ASPNETCORE_URLS but is *added to* any Kestrel:Endpoints from the
+        // environment or an appsettings.json in the working directory, which
+        // could put this page on the network.
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+        builder.WebHost.UseKestrelCore();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            // An explicit Listen overrides ASPNETCORE_URLS and appsettings, so
-            // nothing in the environment can move the dashboard off loopback.
             kestrel.Listen(IPAddress.Loopback, port);
             kestrel.Limits.MaxRequestBodySize = 256 * 1024;
             kestrel.AddServerHeader = false;
@@ -69,7 +72,7 @@ internal sealed class UiCommand : ICliCommand
         CliLogging.ToStandardError(builder.Logging, listing: true);
 
         await using var app = builder.Build();
-        app.Run(context => Serve(dashboard, context));
+        app.Run(context => Serve(dashboard, context, app.Lifetime.ApplicationStopping));
 
         try
         {
@@ -85,7 +88,14 @@ internal sealed class UiCommand : ICliCommand
         var endpoint = new UiEndpoint(new Uri($"http://127.0.0.1:{address.Port}/"), secret);
         var rendezvousPath = CliPaths.ConfigPath(UiRendezvous.FileVariable, UiRendezvous.FileName);
         var rendezvous = UiRendezvous.Serialize(endpoint, Environment.ProcessId, DateTimeOffset.UtcNow);
-        WriteOwnerOnly(rendezvousPath, rendezvous);
+        try
+        {
+            UiRendezvousFile.Write(rendezvousPath, rendezvous);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CommandFailedException(1, $"Could not write {rendezvousPath}: {ex.Message}");
+        }
 
         try
         {
@@ -100,7 +110,7 @@ internal sealed class UiCommand : ICliCommand
         }
         finally
         {
-            RemoveIfOurs(rendezvousPath, rendezvous);
+            UiRendezvousFile.RemoveIfOurs(rendezvousPath, rendezvous);
         }
 
         return 0;
@@ -118,12 +128,16 @@ internal sealed class UiCommand : ICliCommand
             : throw new CommandFailedException(2, "--port must be a number from 0 to 65535 (0 lets the system choose).");
     }
 
-    private static async Task Serve(DashboardApp dashboard, HttpContext context)
+    private static async Task Serve(DashboardApp dashboard, HttpContext context, CancellationToken stopping)
     {
         var request = context.Request;
 
         using var body = new MemoryStream();
         await request.Body.CopyToAsync(body, context.RequestAborted);
+
+        // A graceful shutdown waits for requests in flight without cancelling
+        // them, and a question waiting for a person is one. Withdraw it at once.
+        using var withdrawn = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
 
         var response = await dashboard.HandleAsync(
             new DashboardRequest(
@@ -133,8 +147,9 @@ internal sealed class UiCommand : ICliCommand
                 context.Connection.LocalPort,
                 Header(request, DashboardApp.TokenHeader),
                 Header(request, "X-Guardrails-Signature"),
-                body.ToArray()),
-            context.RequestAborted);
+                body.ToArray(),
+                Header(request, "X-Guardrails-Nonce")),
+            withdrawn.Token);
 
         context.Response.StatusCode = response.Status;
         context.Response.ContentType = response.ContentType;
@@ -148,53 +163,4 @@ internal sealed class UiCommand : ICliCommand
 
     private static string? Header(HttpRequest request, string name) =>
         request.Headers[name].ToString() is { Length: > 0 } value ? value : null;
-
-    /// <summary>
-    /// Writes the rendezvous file readable by its owner only, from the moment it
-    /// exists, and puts it in place in one step.
-    /// </summary>
-    /// <remarks>
-    /// The secret in it is what lets a proxy ask for approvals, so it must never
-    /// be readable by another local user, not even briefly: the file is created
-    /// 0600 rather than written and then chmod-ed. Written beside the target and
-    /// moved over it, so a proxy reading at that moment sees the old file or the
-    /// new one and never half of either.
-    /// </remarks>
-    private static void WriteOwnerOnly(string path, string text)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-
-        var temporary = path + ".tmp";
-        File.Delete(temporary);
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var stream = new FileStream(temporary, options))
-        using (var writer = new StreamWriter(stream))
-        {
-            writer.Write(text);
-        }
-
-        File.Move(temporary, path, overwrite: true);
-    }
-
-    /// <summary>Removes the rendezvous file unless a newer dashboard has replaced it.</summary>
-    private static void RemoveIfOurs(string path, string written)
-    {
-        try
-        {
-            if (File.ReadAllText(path) == written)
-            {
-                File.Delete(path);
-            }
-        }
-        catch (IOException)
-        {
-            // Already gone, or in use: a stale file names a dead port, which
-            // refuses connections and so refuses the call - the safe outcome.
-        }
-    }
 }

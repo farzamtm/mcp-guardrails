@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
 using McpGuardrails.Core.Audit;
+using McpGuardrails.Core.Scanners;
 using McpGuardrails.Core.Serialization;
+using McpGuardrails.Core.Text;
 
 namespace McpGuardrails.Core.LocalUi;
 
@@ -33,11 +35,7 @@ internal static class AuditTail
             // ReadWrite and Delete sharing: the proxy holds the file open for
             // appending, and rotating it must not be blocked by a dashboard.
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var start = Math.Max(0, stream.Length - maxBytes);
-            partial = start > 0;
-            stream.Seek(start, SeekOrigin.Begin);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            text = reader.ReadToEnd();
+            text = ReadTail(stream, maxBytes, out partial);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -50,12 +48,10 @@ internal static class AuditTail
         }
 
         var lines = text.Split('\n');
-        var first = 0;
-        if (partial)
-        {
-            // The cut landed mid-line; that line is not a record.
-            first = 1;
-        }
+        // A tail begins one byte early (see ReadTail), so its first piece is
+        // never a record: either the rest of a line the cut landed in, or the
+        // nothing before the newline that ended the line above.
+        var first = partial ? 1 : 0;
 
         var rows = new List<AuditRow>();
         var skipped = 0;
@@ -96,6 +92,32 @@ internal static class AuditTail
         return new AuditView { Rows = rows, Skipped = skipped, Truncated = truncated };
     }
 
+    /// <summary>
+    /// The last <paramref name="maxBytes"/> bytes of the stream as it is now,
+    /// preceded by one more byte when that leaves older ones out.
+    /// </summary>
+    /// <remarks>
+    /// The length is taken once: proxies keep appending while this reads, and
+    /// reading "to the end" would follow them past any bound.
+    /// </remarks>
+    internal static string ReadTail(Stream stream, long maxBytes, out bool partial)
+    {
+        var length = stream.Length;
+        partial = length > maxBytes;
+
+        // The extra byte says whether the cut fell between two lines, in which
+        // case the line after it is whole and must be kept.
+        var start = partial ? length - maxBytes - 1 : 0;
+        stream.Seek(start, SeekOrigin.Begin);
+
+        var buffer = new byte[length - start];
+        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+
+        // A byte order mark is not part of the first record.
+        var bytes = buffer.AsSpan(0, read);
+        return Encoding.UTF8.GetString(bytes.StartsWith(Encoding.UTF8.Preamble) ? bytes[Encoding.UTF8.Preamble.Length..] : bytes);
+    }
+
     /// <summary>How many times each finding occurs among <paramref name="rows"/>, most frequent first.</summary>
     public static IReadOnlyList<FindingCount> Count(IEnumerable<AuditRow> rows) =>
         [.. rows
@@ -114,7 +136,8 @@ internal static class AuditTail
         // call it is reading the result. Same detectors, different place, and
         // the place is what tells a reader whether the server or one answer is
         // suspect.
-        Add(findings, record.Event == "tool_metadata" ? "tool-definition" : "result", record.ScannerHits);
+        var scanned = record.Event == "tool_metadata" ? "tool-definition" : "result";
+        Add(findings, scanned, record.ScannerHits);
         Add(findings, "argument", record.ArgumentHits);
         Add(findings, "argument-secret", record.ArgumentSecrets);
         Add(findings, "result-secret", record.ResultSecrets);
@@ -137,9 +160,35 @@ internal static class AuditTail
             Approval = Cap(record.Approval),
             ApprovalChannel = Cap(record.ApprovalChannel),
             Findings = findings,
-            Action = Cap(record.ScannerAction ?? record.ArgumentHitsAction ?? record.ArgumentSecretsAction ?? record.ResultSecretsAction),
+            Action = Cap(Actions(
+                (scanned, record.ScannerAction),
+                ("argument", record.ArgumentHitsAction),
+                ("argument-secret", record.ArgumentSecretsAction),
+                ("result-secret", record.ResultSecretsAction))),
             DurationMs = record.DurationMs,
             IsError = record.IsError,
+        };
+    }
+
+    // More than one gate can act on a call - a secret forwarded in the arguments
+    // and another redacted in the result - and showing only the first would hide
+    // the rest. With several, each says which finding it belongs to.
+    private static string? Actions(params ReadOnlySpan<(string Kind, string? Action)> gates)
+    {
+        var acted = new List<(string Kind, string Action)>();
+        foreach (var (kind, action) in gates)
+        {
+            if (action is not null)
+            {
+                acted.Add((kind, action));
+            }
+        }
+
+        return acted.Count switch
+        {
+            0 => null,
+            1 => acted[0].Action,
+            _ => string.Join(", ", acted.Select(gate => $"{gate.Kind}: {gate.Action}")),
         };
     }
 
@@ -153,6 +202,9 @@ internal static class AuditTail
         findings.AddRange(names.Select(name => new FindingRef(kind, Cap(name)!)));
     }
 
+    // Cut first, then escaped, so the work stays bounded however long the field.
     private static string? Cap(string? value) =>
-        value is { Length: > MaxFieldLength } ? string.Concat(value.AsSpan(0, MaxFieldLength), "…") : value;
+        VisibleText.Escape(value is { Length: > MaxFieldLength }
+            ? string.Concat(value.AsSpan(0, SurrogateSafe.HeadLength(value, MaxFieldLength)), "…")
+            : value);
 }

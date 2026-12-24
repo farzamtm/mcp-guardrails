@@ -74,10 +74,19 @@ A page that can approve tool calls is a target, so it is held to more than
 - **A `Host` check.** Requests must name `127.0.0.1` (or `[::1]`) and the port
   they arrived on, so a DNS-rebinding page, which can only send its own name, is
   refused before anything is read.
-- **Signed questions.** A proxy asks with the webhook protocol's HMAC signature,
-  using a per-run secret that only the owner-readable rendezvous file holds
-  (`~/.mcp-guardrails/ui.json`, mode 0600 from creation; `GUARDRAILS_UI_FILE`
-  overrides it). The comparison is constant-time.
+- **Signed both ways.** A proxy asks with the webhook protocol's HMAC signature,
+  using a per-run secret that only the rendezvous file holds
+  (`~/.mcp-guardrails/ui.json`; `GUARDRAILS_UI_FILE` overrides it). The dashboard
+  signs its answer over the question it answers, and before the proxy sends
+  anything it makes the dashboard sign a random challenge. A dashboard that was
+  killed leaves its file behind, and whatever listens on that port next can
+  neither read a question nor approve one. Comparisons are constant-time.
+- **Owner-only file.** Created with mode 0600, or on Windows with an access list
+  naming only you. Keep its directory yours alone: someone who can replace files
+  there can point your proxies at a dashboard of their own.
+- **Nothing invisible.** Control, bidirectional and zero-width characters are
+  shown as `\uXXXX` escapes, and argument names and values are quoted as in the
+  client's approval dialog, so a path cannot read as a different path.
 - **No markup from data.** The page writes text with `textContent`, never HTML,
   and serves under a content security policy that allows only its own script and
   style files - no inline script - with `frame-ancestors 'none'`. A tool named
