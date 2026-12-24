@@ -175,6 +175,16 @@ into the code for every mitigation.
 
 ## Quickstart
 
+**No .NET installed?** Docker is enough to re-run the unit tests and the
+end-to-end demo against a real downstream server:
+
+```bash
+docker build -f Dockerfile.try -t mcp-guardrails-try . && docker run --rm mcp-guardrails-try
+```
+
+It ends with `ALL OK` when every check passes. To use the proxy itself, follow
+the steps below or see [Install](#install).
+
 Requirements: the [.NET 10 SDK](https://dotnet.microsoft.com/download), Node.js
 (for the downstream server), and Python 3 (only for the end-to-end test).
 
