@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using McpGuardrails.Core.Serialization;
+using McpGuardrails.Core.Text;
 
 namespace McpGuardrails.Core.Approval;
 
@@ -82,13 +84,39 @@ public static class CallHash
         return text.Append('}').ToString();
     }
 
+    /// <summary>
+    /// Whether <c>arguments</c>, as the client sent it, repeats a name.
+    /// </summary>
+    /// <param name="wireParams">The request's <c>params</c> before the SDK read them.</param>
+    /// <remarks>
+    /// The SDK reads the arguments into a dictionary that keeps the last of two
+    /// equal names, so <see cref="Compute"/> never sees the repeat. Deeper levels
+    /// reach it untouched, and a repeat beside <c>arguments</c> the SDK rejects.
+    /// </remarks>
+    internal static bool RepeatsAName(JsonNode? wireParams)
+    {
+        if ((wireParams as JsonObject)?["arguments"] is not JsonObject arguments)
+        {
+            return false;
+        }
+
+        // Read back as text: asking a JsonObject that repeats a name for its
+        // members throws, while writing it out keeps both.
+        using var document = JsonDocument.Parse(arguments.ToJsonString());
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        return !document.RootElement.EnumerateObject().All(member => seen.Add(Fold(member.Name)));
+    }
+
+    // Upper then lower, so that letters with more than one lower or upper case
+    // form (the long s, the Kelvin sign) meet as well.
+    private static string Fold(string name) => name.ToUpperInvariant().ToLowerInvariant();
+
     private static bool TryWriteObject(StringBuilder text, IEnumerable<(string Name, JsonElement Value)> members)
     {
         var sorted = members.ToList();
         sorted.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
 
-        // Upper then lower, so that letters with more than one lower or upper
-        // case form (the long s, the Kelvin sign) meet as well.
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         text.Append('{');
@@ -97,7 +125,7 @@ public static class CallHash
         {
             var (name, value) = sorted[i];
 
-            if (!seen.Add(name.ToUpperInvariant().ToLowerInvariant()))
+            if (!seen.Add(Fold(name)))
             {
                 return false;
             }
@@ -163,6 +191,12 @@ public static class CallHash
 
     private static void WriteString(StringBuilder text, string value)
     {
+        // UTF-8 encoding would turn any lone surrogate into the same U+FFFD.
+        if (!UnicodeText.IsValid(value))
+        {
+            throw new InvalidOperationException("The string is not valid Unicode.");
+        }
+
         text.Append('"');
 
         foreach (var c in value)

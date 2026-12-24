@@ -211,7 +211,11 @@ client uses), written as `sha256:` and lowercase hex:
   three different calls, because a server can tell them apart.
 - A call with two keys in one object that are equal or differ only in case, or
   with a string that is not valid Unicode, has no hash. Parsers disagree about
-  what such a call says, so a `require_approval` rule refuses it without asking.
+  what a repeated key says, so a `require_approval` rule refuses such a call
+  without asking. Text that is not valid Unicode cannot be checked at all, so
+  such a call is refused under every policy: the MCP SDK rejects it with a
+  protocol error before the proxy sees it, and anything that gets past that is
+  refused as `invalid_unicode`.
 
 For example, this call:
 
@@ -268,8 +272,10 @@ def call_hash(text):
     return "sha256:" + hashlib.sha256(canonical(hashed).encode()).hexdigest()
 ```
 
-**A hash is not a way to hide a value.** Under `arguments: forward` it covers
-secrets and personal data that the request and the audit log show only as
+**A hash is not a way to hide a value.** Under `scanners.secrets.arguments:
+redact_audit`, the default, it covers secrets that the server receives but the
+request and the audit log show only as markers, and with
+`scanners.secrets.pii: true`, personal data that the audit log shows only as
 markers. Someone holding either could test guesses against it, so a short or
 guessable value (a PIN, an email address) can be recovered from the hash. Use
 `scanners.secrets.arguments: redact` or `block` if that matters.

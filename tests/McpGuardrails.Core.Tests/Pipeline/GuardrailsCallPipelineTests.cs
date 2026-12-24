@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
@@ -59,6 +61,9 @@ public sealed class GuardrailsCallPipelineTests
 
         public string? CallHash { get; private set; }
 
+        /// <summary>Runs while the question is open, before the answer.</summary>
+        public Action? WhileAsked { get; set; }
+
         public async ValueTask<ApprovalOutcome> RequestAsync(
             ApprovalRequest request,
             CancellationToken cancellationToken)
@@ -70,6 +75,7 @@ public sealed class GuardrailsCallPipelineTests
             // A cancelled token reaches a waiting channel, as it would a real one.
             await Task.Delay(TimeSpan.Zero, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            WhileAsked?.Invoke();
 
             return answer;
         }
@@ -153,6 +159,9 @@ public sealed class GuardrailsCallPipelineTests
         /// <summary>How many calls actually reached the downstream server.</summary>
         public int Forwarded { get; private set; }
 
+        /// <summary>The last call handed to the forward.</summary>
+        public CallToolRequestParams? Sent { get; private set; }
+
         /// <summary>The hash of what the last forwarded call actually carried.</summary>
         public string? ForwardedHash { get; private set; }
 
@@ -176,14 +185,15 @@ public sealed class GuardrailsCallPipelineTests
             Pipeline.InvokeAsync(
                 parameters,
                 InBand,
-                async token =>
+                async (call, token) =>
                 {
                     Forwarded++;
-                    ForwardedHash = parameters is null ? null : CallHash.Compute("fs", parameters.Name, parameters.Arguments);
-                    return await Pipeline.ForwardAsync(parameters, token);
+                    Sent = call;
+                    ForwardedHash = call is null ? null : CallHash.Compute("fs", call.Name, call.Arguments);
+                    return await Pipeline.ForwardAsync(call, token);
                 },
                 caller,
-                cancellationToken);
+                cancellationToken: cancellationToken);
 
         public ValueTask<CallToolResult> CallAsync(string tool, string? message = "hello") =>
             CallAsync(Call(tool, message));
@@ -340,6 +350,204 @@ public sealed class GuardrailsCallPipelineTests
         Assert.Equal("deny", h.Record.Decision);
         Assert.Null(h.Record.Approval);
         Assert.Null(h.Record.CallHash);
+    }
+
+    [Fact]
+    public async Task ChangingTheRequestWhileAsked_DoesNotChangeWhatIsSent()
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+        var parameters = Call("fs__echo", "approved");
+        var arguments = parameters.Arguments!;
+        h.InBand.WhileAsked = () =>
+        {
+            arguments["message"] = JsonString("swapped");
+            parameters.Name = "fs__delete";
+        };
+
+        var result = await h.CallAsync(parameters);
+
+        Assert.Equal("approved", Text(result));
+        Assert.Equal("fs__echo", h.Sent!.Name);
+        Assert.Equal(h.InBand.CallHash, h.ForwardedHash);
+    }
+
+    [Theory]
+    [InlineData("""{"message":"\ud800"}""")]
+    [InlineData("""{"message":"a","extra":["\udc00"]}""")]
+    [InlineData("""{"message":"a","extra":{"\ud800":1}}""")]
+    public async Task TextThatIsNotUnicode_IsRefusedAndAudited(string arguments)
+    {
+        // Default settings, so the secret scanner would read the strings.
+        await using var h = await Harness.StartAsync();
+        using var document = JsonDocument.Parse(arguments);
+        var parameters = new CallToolRequestParams
+        {
+            Name = "fs__echo",
+            Arguments = document.RootElement.EnumerateObject()
+                .ToDictionary(member => member.Name, member => member.Value),
+        };
+
+        await AssertRefusedAsUnreadable(h, parameters, "fs__echo");
+    }
+
+    [Fact]
+    public async Task ALoneSurrogateInAName_IsRefusedAndAudited()
+    {
+        // Built here: an attribute argument cannot hold half a pair.
+        await using var h = await Harness.StartAsync();
+        var parameters = Call("fs__echo");
+        parameters.Arguments!["\ud800"] = JsonString("x");
+
+        await AssertRefusedAsUnreadable(h, parameters, "fs__echo");
+    }
+
+    [Fact]
+    public async Task ALoneSurrogateInTheToolName_IsLoggedReplaced()
+    {
+        await using var h = await Harness.StartAsync();
+
+        await AssertRefusedAsUnreadable(h, Call("fs__\udc00", null), "fs__\ufffd");
+    }
+
+    [Fact]
+    public async Task AnArgumentThatIsNotJson_IsRefused()
+    {
+        await using var h = await Harness.StartAsync();
+        var parameters = Call("fs__echo");
+        parameters.Arguments!["extra"] = default;
+
+        await AssertRefusedAsUnreadable(h, parameters, "fs__echo");
+    }
+
+    [Fact]
+    public async Task ACallWithNoName_AndTextThatIsNotUnicode_IsStillRecorded()
+    {
+        await using var h = await Harness.StartAsync();
+        var parameters = new CallToolRequestParams
+        {
+            Name = null!,
+            Arguments = new Dictionary<string, JsonElement> { ["\ud800"] = JsonString("x") },
+        };
+
+        await AssertRefusedAsUnreadable(h, parameters, GuardrailsCallPipeline.UnnamedTool);
+    }
+
+    private static async Task AssertRefusedAsUnreadable(
+        Harness h,
+        CallToolRequestParams parameters,
+        string loggedAs)
+    {
+        var result = await h.CallAsync(parameters);
+
+        Assert.StartsWith("Blocked by guardrails scanner 'invalid_unicode'", Text(result));
+        Assert.Equal(0, h.Forwarded);
+        Assert.Equal(0, h.InBand.Asked);
+        Assert.Equal(loggedAs, h.Record.Tool);
+        Assert.Equal("deny", h.Record.Decision);
+        Assert.Equal(GuardrailsCallPipeline.InvalidUnicodeRule, h.Record.Rule);
+        Assert.Null(h.Record.Arguments);
+    }
+
+    // ---------------------------------------------------------------- the wire
+
+    /// <summary>
+    /// Sends one <c>tools/call</c> as raw JSON-RPC through a real SDK server wired
+    /// as ServeCommand wires it, and returns the reply.
+    /// </summary>
+    private static async Task<string> SendAsync(Harness h, string callParams)
+    {
+        var toServer = new Pipe();
+        var toClient = new Pipe();
+        var options = new McpServerOptions
+        {
+            Handlers = new McpServerHandlers
+            {
+                CallToolHandler = (request, token) => h.Pipeline.ForwardAsync(request.Params, token),
+            },
+        };
+        options.Filters.Request.CallToolFilters.Add(next => (request, token) =>
+            h.Pipeline.InvokeAsync(
+                request.Params,
+                h.InBand,
+                (call, forwardToken) =>
+                {
+                    request.Params = call!;
+                    return next(request, forwardToken);
+                },
+                wireParams: request.JsonRpcRequest.Params,
+                cancellationToken: token));
+
+        await using var server = McpServer.Create(
+            new StreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream()), options);
+        var running = server.RunAsync();
+
+        using var replies = new StreamReader(toClient.Reader.AsStream());
+
+        async Task<string> ExchangeAsync(string message)
+        {
+            await toServer.Writer.WriteAsync(Encoding.UTF8.GetBytes(message + "\n"));
+            return (await replies.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)))!;
+        }
+
+        await ExchangeAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}""");
+        var reply = await ExchangeAsync(
+            $$"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{callParams}}}""");
+
+        await toServer.Writer.CompleteAsync();
+        await running;
+
+        return reply;
+    }
+
+    [Fact]
+    public async Task OverTheWire_AnApprovedCallIsForwarded()
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+
+        var reply = await SendAsync(h, """{"name":"fs__echo","arguments":{"message":"hello"}}""");
+
+        Assert.Contains("hello", reply, StringComparison.Ordinal);
+        Assert.Equal(1, h.InBand.Asked);
+        Assert.Equal(h.InBand.CallHash, h.Record.CallHash);
+        Assert.NotNull(h.Record.CallHash);
+    }
+
+    [Theory]
+    [InlineData("""{"name":"fs__echo","arguments":{"message":"a","message":"b"}}""")]
+    [InlineData("""{"name":"fs__echo","arguments":{"message":"a","Message":"b"}}""")]
+    public async Task OverTheWire_ARepeatedArgument_IsRefusedWithoutAsking(string callParams)
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+
+        var reply = await SendAsync(h, callParams);
+
+        Assert.Contains("Blocked by guardrails approval", reply, StringComparison.Ordinal);
+        Assert.Equal(0, h.InBand.Asked);
+        Assert.Null(h.Record.CallHash);
+        Assert.Equal("deny", h.Record.Decision);
+    }
+
+    /// <summary>
+    /// The calls the SDK itself turns away, before any filter. The pipeline
+    /// relies on that for the repeats beside <c>arguments</c>, so an upgrade
+    /// that lets one through has to show up here.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"name":"fs__echo","arguments":{"message":"a"},"arguments":{"message":"b"}}""")]
+    [InlineData("""{"name":"fs__delete","name":"fs__echo","arguments":{"message":"b"}}""")]
+    [InlineData("""{"name":"fs__echo","arguments":{"message":"\ud800"}}""")]
+    [InlineData("""{"name":"fs__echo","arguments":{"message":"\ud800","message":"b"}}""")]
+    public async Task OverTheWire_WhatTheSdkRejects_IsNeitherAskedNorSent(string callParams)
+    {
+        await using var h = await Harness.StartAsync(_approveEcho);
+
+        var reply = await SendAsync(h, callParams);
+
+        Assert.Contains("\"error\":", reply, StringComparison.Ordinal);
+        Assert.Equal(0, h.InBand.Asked);
+        // No record: the pipeline, and so the forward behind it, never ran.
+        Assert.Empty(h.Sink.Records);
     }
 
     [Fact]
@@ -795,7 +1003,7 @@ public sealed class GuardrailsCallPipelineTests
             await h.Pipeline.InvokeAsync(
                 Call("fs__echo"),
                 h.InBand,
-                _ => throw new InvalidOperationException("boom")));
+                (_, _) => throw new InvalidOperationException("boom")));
 
         Assert.Equal("boom", thrown.Message);
 
@@ -1019,7 +1227,7 @@ public sealed class GuardrailsCallPipelineTests
 
         var pipeline = Bare(registry, sink, telemetry);
         Assert.Throws<ArgumentNullException>(() =>
-            pipeline.InvokeAsync(null, null!, _ => ValueTask.FromResult(new CallToolResult())));
+            pipeline.InvokeAsync(null, null!, (_, _) => ValueTask.FromResult(new CallToolResult())));
         Assert.Throws<ArgumentNullException>(() =>
             pipeline.InvokeAsync(null, new FakeChannel(), null!));
     }

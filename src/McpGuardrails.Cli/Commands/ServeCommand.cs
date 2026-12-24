@@ -305,8 +305,15 @@ internal sealed class ServeCommand : ICliCommand
                     pipeline.InvokeAsync(
                         request.Params,
                         approvalChannel(request.Server),
-                        forwardToken => next(request, forwardToken),
+                        (call, forwardToken) =>
+                        {
+                            // The handler reads the params off the request, so
+                            // it gets the pipeline's copy, not the original.
+                            request.Params = call!;
+                            return next(request, forwardToken);
+                        },
                         CallerIdentity.FromClaimsPrincipal(request.User),
+                        request.JsonRpcRequest.Params,
                         cancellationToken));
             })
             .WithListToolsHandler((_, _) =>

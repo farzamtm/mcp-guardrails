@@ -109,6 +109,12 @@ A call that needed approval carries `call_hash`: the SHA-256 of the server, tool
 and arguments as forwarded, the same value the approver was asked about. It is
 there when the call was declined or abandoned too, and absent when nobody could
 be asked because the arguments repeat a key.
+
+A call whose tool name or arguments are not valid Unicode is refused whatever
+the policy says. The MCP SDK normally rejects it before the proxy sees it, which
+leaves no record; one that does reach the proxy is logged under the rule
+`invalid_unicode`, without `arguments`, with each unpaired surrogate in `tool`
+read as U+FFFD.
 [Approval](approval.md#which-call-was-approved) defines it, including what it can
 reveal about a redacted value.
 

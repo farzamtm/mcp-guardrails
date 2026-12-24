@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Serialization;
 using ModelContextProtocol;
@@ -115,6 +116,37 @@ public sealed class CallHashTests
     {
         // A lone surrogate would otherwise become U+FFFD, the same for any of them.
         Assert.Null(Hash(arguments));
+    }
+
+    [Fact]
+    public void ALoneSurrogateOutsideTheValues_HasNoHash()
+    {
+        // Built here: an attribute argument cannot hold half a pair.
+        using var document = JsonDocument.Parse("1");
+        var named = new Dictionary<string, JsonElement> { ["\ud800"] = document.RootElement };
+
+        Assert.Null(CallHash.Compute("\ud800", "t", null));
+        Assert.Null(CallHash.Compute("fs", "t\udc00", null));
+        Assert.Null(CallHash.Compute("fs", "\ud800x", null));
+        Assert.Null(CallHash.Compute("fs", "\udc00\ud800", null));
+        Assert.Null(CallHash.Compute("fs", "t", named));
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("{}")]
+    [InlineData("""{"name":"t","arguments":[1]}""")]
+    [InlineData("""{"name":"t"}""")]
+    [InlineData("""{"name":"t","arguments":{"a":{"x":1},"b":2}}""")]
+    public void OnlyRepeatedNames_CountAsRepeated(string wireParams)
+    {
+        Assert.False(CallHash.RepeatsAName(JsonNode.Parse(wireParams)));
+    }
+
+    [Fact]
+    public void NoWireParams_RepeatNothing()
+    {
+        Assert.False(CallHash.RepeatsAName(null));
     }
 
     [Fact]
