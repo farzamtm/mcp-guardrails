@@ -48,9 +48,15 @@ mcp-guardrails init --pack filesystem --pack github -o policy.yaml
   differs, because you edited it or a pack changed, `init` prints the diff and
   stops; `--force` replaces it.
 
+Without `--pack`, a server no pack recognizes gets no rules. If none of your
+servers is recognized, `init` still writes a policy: the
+[catch-all deny](#unmatched-calls-are-denied) alone, with a warning naming the
+servers, so every call is refused until you add rules.
+
 `init` refuses rather than guessing when something is off: an unknown pack, a
 pack that recognizes none of your servers and was given no name, two packs for
-the same server, or a servers file with errors. Naming a server that is not
+the same server, a servers file with errors, or one with no enabled server (and
+no `--pack` naming one). Naming a server that is not
 configured is only a warning, since writing the policy first is a reasonable
 order to do things in; `validate` repeats the warning until the server exists.
 

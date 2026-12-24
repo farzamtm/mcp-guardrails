@@ -12,7 +12,8 @@ namespace McpGuardrails.Cli.Commands;
 ///
 /// <c>--pack github=gh</c> applies a pack to a named server; <c>--pack github</c>
 /// applies it to every configured server it recognizes; no <c>--pack</c> at all
-/// applies whichever pack recognizes each server. <c>--list</c> shows the packs.
+/// applies whichever pack recognizes each server, and when none does the policy
+/// is the catch-all deny alone. <c>--list</c> shows the packs.
 ///
 /// Writes to <c>-o &lt;path&gt;</c>, else the policy path the proxy would read,
 /// and <c>-o -</c> prints it. An existing file is never replaced silently: if
