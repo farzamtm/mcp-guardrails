@@ -33,7 +33,13 @@ class NextVersionTests(unittest.TestCase):
 
     def test_nothing_new_releases_nothing(self):
         self.assertIsNone(next_version((0, 1, 0), []))
-        self.assertIsNone(next_version((0, 1, 0), [], "major"))
+        self.assertIsNone(next_version(None, [], "major"))
+
+    def test_a_released_commit_can_be_promoted_once(self):
+        self.assertEqual(next_version((0, 2, 0), [], "major"), "1.0.0")
+        self.assertIsNone(next_version((1, 0, 0), [], "major"))
+        self.assertIsNone(next_version((0, 2, 0), [], "minor"))
+        self.assertIsNone(next_version((0, 2, 1), [], "patch"))
 
     def test_first_release(self):
         self.assertEqual(next_version(None, ["feat: a"]), "0.1.0")

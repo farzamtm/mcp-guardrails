@@ -145,8 +145,9 @@ last tag decide the number:
 | anything else | patch | patch |
 
 The release is created as a **draft**: publishing it is a person's decision. To
-go to 1.0.0, or to catch up after a failed run, start the **Version** workflow by
-hand and choose the part to raise.
+go to 1.0.0, start the **Version** workflow by hand and choose `major`. To catch
+up after a failed run, re-run it or start it with `auto`: a commit that was tagged
+but never built gets its release build started.
 
 A local build still reports the version in `McpGuardrails.Cli.csproj`; only
 release builds take their version from the tag.

@@ -52,11 +52,23 @@ def bump(version: tuple[int, int, int], level: str) -> tuple[int, int, int]:
     return (major, minor, patch + 1)
 
 
+def already_at(version: tuple[int, int, int], level: str) -> bool:
+    """Whether the number already looks like the result of raising this part."""
+    return not any(version[{"major": 1, "minor": 2, "patch": 3}[level] :])
+
+
 def next_version(
     current: tuple[int, int, int] | None, messages: list[str], forced: str = "auto"
 ) -> str | None:
-    """The next version, or None when there are no commits to release."""
-    if not messages:
+    """The next version, or None when there is nothing to release.
+
+    With no new commits only a forced bump does anything: it gives the released
+    commit a higher number, which is how 1.0.0 is declared. It does so once, so
+    that re-running the same request cannot go on to 2.0.0.
+    """
+    if not messages and (
+        current is None or forced == "auto" or already_at(current, forced)
+    ):
         return None
     if current is None:
         return "0.1.0"
@@ -87,12 +99,18 @@ def main() -> None:
     current = latest(git("tag", "--list", "v*").split())
     span = args.commit
     if current is not None:
-        span = "v{}.{}.{}..{}".format(*current, args.commit)
+        tag = "v{}.{}.{}".format(*current)
+        span = f"{tag}..{args.commit}"
 
-    # An older commit than the last tag yields an empty range, so a late or
-    # re-run build can never release something already released.
     log = git("log", "--format=%B%x00", span)
     messages = [m.strip() for m in log.split("\0") if m.strip()]
+
+    # With nothing new, only the released commit itself may be renumbered. An
+    # older one (a late run, a forced bump) must not outrank what followed it.
+    if current is not None and not messages:
+        commits = git("rev-parse", f"{tag}^{{commit}}", f"{args.commit}^{{commit}}")
+        if len(set(commits.split())) != 1:
+            return
 
     version = next_version(current, messages, args.bump)
     if version:

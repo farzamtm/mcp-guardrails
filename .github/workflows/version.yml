@@ -60,10 +60,18 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse HEAD)
           version=$(python3 scripts/next_version.py --bump "$BUMP" "$sha")
-          if [ -z "$version" ]; then
-            echo "Nothing new since the last tag." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if [ -n "$version" ]; then
+            tag="v$version"
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
+          else
+            # An earlier run may have tagged this commit and then failed to
+            # start the build; nothing else ever would.
+            tag=$(git tag --points-at "$sha" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            if [ -z "$tag" ] ||
+              [ "$(gh run list --workflow release.yml --branch "$tag" --limit 1 --json databaseId --jq length)" != 0 ]; then
+              echo "Nothing new to release." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
-          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$version" -f sha="$sha"
-          gh workflow run release.yml --ref "v$version"
-          echo "Tagged v$version and started the release build." >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run release.yml --ref "$tag"
+          echo "Started the release build for $tag." >> "$GITHUB_STEP_SUMMARY"
