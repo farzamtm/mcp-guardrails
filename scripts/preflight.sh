@@ -78,6 +78,10 @@ step "lint python (ruff)"
 ruff_cmd check scripts
 ruff_cmd format --check scripts
 
+step "test the version rules"
+require python3 "install Python 3"
+python3 -B -m unittest discover -s scripts -p "test_*.py"
+
 step "lint shell (shellcheck)"
 require shellcheck "brew install shellcheck"
 shellcheck scripts/*.sh .githooks/*
