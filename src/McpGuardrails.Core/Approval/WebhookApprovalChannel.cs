@@ -14,7 +14,8 @@ namespace McpGuardrails.Core.Approval;
 /// <remarks>
 /// The protocol is one signed POST, answered synchronously: the endpoint holds
 /// the request open until a human decides and replies
-/// <c>{"request_id": "...", "decision": "approve"}</c> (or <c>"deny"</c>). That
+/// <c>{"request_id": "...", "call_hash": "...", "decision": "approve"}</c> (or
+/// <c>"deny"</c>). That
 /// was chosen over "202 now, poll a status URL later" because it is the same
 /// shape as every other channel - ask, await, honour the gate's token - so the
 /// gate's deadline is simply the request being cancelled. Polling would add a
@@ -23,7 +24,7 @@ namespace McpGuardrails.Core.Approval;
 ///
 /// Fail closed throughout. Anything other than a well-formed, correlated
 /// <c>approve</c> - a status other than 200, a redirect, a body that does not parse,
-/// an answer for some other request, an unknown decision, a refused connection -
+/// an answer for some other request or call, an unknown decision, a refused connection -
 /// is <see cref="ApprovalOutcome.Failed"/>, which the gate turns into a denial.
 /// Only the gate's own deadline produces <see cref="ApprovalOutcome.TimedOut"/>,
 /// so a rule's <c>on_timeout</c> means the same thing here as it does in-band.
@@ -131,7 +132,7 @@ public sealed class WebhookApprovalChannel : IApprovalChannel, IDisposable
                 bytes,
                 GuardrailsJsonContext.Default.WebhookApprovalAnswer);
 
-            return Interpret(answer, request.RequestId);
+            return Interpret(answer, request);
         }
         catch (HttpRequestException)
         {
@@ -166,6 +167,7 @@ public sealed class WebhookApprovalChannel : IApprovalChannel, IDisposable
     private WebhookApprovalPayload Payload(ApprovalRequest request) => new()
     {
         RequestId = request.RequestId,
+        CallHash = request.CallHash,
         Tool = request.Tool,
         Server = request.Server,
         Rule = request.RuleName,
@@ -180,11 +182,15 @@ public sealed class WebhookApprovalChannel : IApprovalChannel, IDisposable
     /// <remarks>
     /// The request id has to come back. Without it, an endpoint that caches
     /// responses, or a receiver that answers the wrong pending question, could
-    /// approve this call with someone's "yes" to another one.
+    /// approve this call with someone's "yes" to another one. The call hash has
+    /// to come back too, so the yes names the call contents it was given for. A
+    /// receiver that does not send it is refused rather than trusted.
     /// </remarks>
-    private static ApprovalOutcome Interpret(WebhookApprovalAnswer? answer, string requestId)
+    private static ApprovalOutcome Interpret(WebhookApprovalAnswer? answer, ApprovalRequest request)
     {
-        if (answer is null || !string.Equals(answer.RequestId, requestId, StringComparison.Ordinal))
+        if (answer is null ||
+            !string.Equals(answer.RequestId, request.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(answer.CallHash, request.CallHash, StringComparison.Ordinal))
         {
             return ApprovalOutcome.Failed;
         }

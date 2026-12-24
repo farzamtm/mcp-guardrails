@@ -208,9 +208,9 @@ public sealed class IntentPipelineTests
             return Pipeline.InvokeAsync(
                 parameters,
                 InBand,
-                token => Pipeline.ForwardAsync(parameters, token),
+                Pipeline.ForwardAsync,
                 caller: null,
-                cancellationToken);
+                cancellationToken: cancellationToken);
         }
 
         public async ValueTask DisposeAsync()
@@ -453,7 +453,11 @@ public sealed class IntentPipelineTests
         Assert.Equal(1, rig.Writes);
         Assert.Equal(1, rig.Budget.Store.Calls);
 
+        // The call was allowed until the intent check, and the question it adds
+        // still has to name it.
         var record = rig.Record;
+        Assert.StartsWith("sha256:", rig.InBand.Request!.CallHash, StringComparison.Ordinal);
+        Assert.Equal(rig.InBand.Request.CallHash, record.CallHash);
         Assert.Equal("allow", record.Decision);
         Assert.Equal("approved", record.Approval);
         Assert.Equal("in_band", record.ApprovalChannel);

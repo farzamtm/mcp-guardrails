@@ -347,6 +347,7 @@ public sealed class DashboardAppTests : TempDirectoryTests
         Assert.Equal(200, reply.Status);
         using var document = Json(reply);
         Assert.Equal("q1", document.RootElement.GetProperty("request_id").GetString());
+        Assert.Equal("sha256:abc", document.RootElement.GetProperty("call_hash").GetString());
         Assert.Equal(decision, document.RootElement.GetProperty("decision").GetString());
     }
 

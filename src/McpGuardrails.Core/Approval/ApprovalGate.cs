@@ -41,8 +41,21 @@ public static class ApprovalGate
             return decision;
         }
 
+        // Refused without asking: a yes to a call that cannot be identified
+        // would be a yes to whatever the server makes of it.
+        if (decision.CallHash is not { } callHash)
+        {
+            return decision.RefusedBy(
+                DecisionSource.Approval,
+                decision.RuleName,
+                "this call needs human approval, and its arguments can be read more than one " +
+                "way: an object repeats a key (names differing only in case count) or a string " +
+                "is not valid Unicode. Send it again with each key once.",
+                $"approval for rule '{decision.RuleName}': ambiguous arguments -> deny");
+        }
+
         var settings = decision.Approval ?? ApprovalSettings.Default;
-        var outcome = await AskAsync(decision, facts, settings, channel, cancellationToken);
+        var outcome = await AskAsync(decision, facts, callHash, settings, channel, cancellationToken);
 
         return Resolve(decision, settings, outcome);
     }
@@ -50,6 +63,7 @@ public static class ApprovalGate
     private static async ValueTask<ApprovalOutcome> AskAsync(
         Decision decision,
         ToolCallFacts facts,
+        string callHash,
         ApprovalSettings settings,
         IApprovalChannel channel,
         CancellationToken cancellationToken)
@@ -64,6 +78,7 @@ public static class ApprovalGate
             decision.RuleName ?? "(unnamed rule)",
             Prompt(decision, facts, settings))
         {
+            CallHash = callHash,
             Mode = settings.EffectiveMode,
             Deadline = DateTimeOffset.UtcNow + settings.EffectiveTimeout,
             Server = facts.Server,

@@ -141,6 +141,16 @@ public sealed record Decision(
     public string? ApprovalNote { get; init; }
 
     /// <summary>
+    /// The fingerprint of the call an approver is asked about; see
+    /// <see cref="McpGuardrails.Core.Approval.CallHash"/>.
+    /// </summary>
+    /// <remarks>
+    /// Set before the approval gate on a <c>require_approval</c> verdict, and
+    /// null there when the call has no single reading, which the gate refuses.
+    /// </remarks>
+    public string? CallHash { get; init; }
+
+    /// <summary>
     /// This decision, overturned into a refusal by a later gate.
     /// </summary>
     /// <param name="source">The gate refusing.</param>

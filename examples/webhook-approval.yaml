@@ -47,6 +47,10 @@ rules:
   # one already looking at the screen; the endpoint holds the request open until
   # they answer, and the proxy stops waiting at the deadline either way.
   #
+  # The answer must repeat the request's request_id and call_hash, the latter
+  # naming the exact server, tool and arguments being approved:
+  #   {"request_id": "...", "call_hash": "sha256:...", "decision": "approve"}
+  #
   # Anything the endpoint says other than a well-formed "approve" for this exact
   # request - an error status, a redirect, garbage, a refused connection - is a
   # denial. Only the deadline counts as "nobody answered", and silence is not

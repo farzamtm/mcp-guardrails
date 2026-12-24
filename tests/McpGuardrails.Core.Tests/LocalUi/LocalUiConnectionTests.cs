@@ -51,7 +51,7 @@ public sealed partial class LocalUiConnectionTests
     }
 
     private static ApprovalRequest Request() =>
-        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi };
+        new("fs__delete_file", "approve-deletes", "Delete a file?") { Mode = ApprovalMode.LocalUi, CallHash = "sha256:abc" };
 
     [Fact]
     public async Task TheQuestion_FollowsTheChallengeOnTheSameConnection()

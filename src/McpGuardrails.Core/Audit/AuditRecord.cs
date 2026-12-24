@@ -102,6 +102,16 @@ public sealed record AuditRecord
     public string? ApprovalChannel { get; init; }
 
     /// <summary>
+    /// The fingerprint of the call that needed approval, as sent to the approver.
+    /// </summary>
+    /// <remarks>
+    /// Present on <c>require_approval</c> calls, including ones refused or
+    /// abandoned later. See <see cref="McpGuardrails.Core.Approval.CallHash"/> for what it covers.
+    /// </remarks>
+    [JsonPropertyName("call_hash")]
+    public string? CallHash { get; init; }
+
+    /// <summary>
     /// Heuristics the result scanner matched, when the call returned something.
     /// </summary>
     /// <remarks>
