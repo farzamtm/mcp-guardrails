@@ -145,7 +145,8 @@ last tag decide the number:
 | anything else | patch | patch |
 
 The release is created as a **draft**: publishing it is a person's decision. To
-go to 1.0.0, start the **Version** workflow by hand and choose `major`. To catch
+go to 1.0.0, start the **Version** workflow by hand and choose `major`; a manual
+start only tags a commit whose CI passed. To catch
 up after a failed run, re-run it or start it with `auto`: a commit that was tagged
 but never built gets its release build started.
 

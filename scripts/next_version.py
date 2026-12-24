@@ -17,7 +17,7 @@ import subprocess
 # Only plain releases count as a base; a hand-made "v1.0.0-rc.1" must not
 # become the version the next patch is counted from.
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-SUBJECT = re.compile(r"(?P<type>[a-z]+)(\([^)]*\))?(?P<breaking>!)?:")
+SUBJECT = re.compile(r"(?P<type>[a-z]+)(\([^)]*\))?(?P<breaking>!)?:", re.IGNORECASE)
 # Footer form only, so prose that merely mentions a breaking change in the
 # middle of a sentence does not raise the version.
 BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
@@ -30,7 +30,7 @@ def level_of(message: str) -> str:
     subject = SUBJECT.match(message)
     if BREAKING_FOOTER.search(message) or (subject and subject["breaking"]):
         return "major"
-    if subject and subject["type"] == "feat":
+    if subject and subject["type"].lower() == "feat":
         return "minor"
     return "patch"
 
@@ -52,26 +52,18 @@ def bump(version: tuple[int, int, int], level: str) -> tuple[int, int, int]:
     return (major, minor, patch + 1)
 
 
-def already_at(version: tuple[int, int, int], level: str) -> bool:
-    """Whether the number already looks like the result of raising this part."""
-    return not any(version[{"major": 1, "minor": 2, "patch": 3}[level] :])
-
-
 def next_version(
     current: tuple[int, int, int] | None, messages: list[str], forced: str = "auto"
 ) -> str | None:
     """The next version, or None when there is nothing to release.
 
     With no new commits only a forced bump does anything: it gives the released
-    commit a higher number, which is how 1.0.0 is declared. It does so once, so
-    that re-running the same request cannot go on to 2.0.0.
+    commit a higher number, which is how 1.0.0 is declared.
     """
-    if not messages and (
-        current is None or forced == "auto" or already_at(current, forced)
-    ):
+    if not messages and (current is None or forced == "auto"):
         return None
     if current is None:
-        return "0.1.0"
+        return "1.0.0" if forced == "major" else "0.1.0"
     if forced == "auto":
         level = max((level_of(m) for m in messages), key=LEVELS.index)
         # Before 1.0 the interface is still moving, and semver leaves breaking

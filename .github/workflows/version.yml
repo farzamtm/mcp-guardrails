@@ -18,11 +18,12 @@ on:
         options: [auto, patch, minor, major]
         default: auto
 
-# Two merges must not compute the same number. A run that is superseded while
-# queued loses nothing: the next one counts every commit since the last tag.
+# Two merges must not compute the same number, and by default a newer run would
+# replace a waiting one, losing a manual "major" request.
 concurrency:
   group: version
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -59,19 +60,42 @@ jobs:
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
-          version=$(python3 scripts/next_version.py --bump "$BUMP" "$sha")
-          if [ -n "$version" ]; then
-            tag="v$version"
-            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
-          else
-            # An earlier run may have tagged this commit and then failed to
-            # start the build; nothing else ever would.
-            tag=$(git tag --points-at "$sha" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
-            if [ -z "$tag" ] ||
-              [ "$(gh run list --workflow release.yml --branch "$tag" --limit 1 --json databaseId --jq length)" != 0 ]; then
-              echo "Nothing new to release." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+
+          # workflow_run already guarantees this; a manual start does not.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            passed=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success" --jq .total_count)
+            if [ "$passed" = 0 ]; then
+              echo "CI has not passed for $sha." >&2
+              exit 1
             fi
+          fi
+
+          # The tag records the run that made it. A re-run keeps the run id, so
+          # it finds its own tag here and cannot raise the version a second time.
+          tag=$(git for-each-ref --points-at "$sha" --format='%(refname:short) %(contents:subject)' refs/tags |
+            awk -v id="$GITHUB_RUN_ID" '$2 == "version" && $3 == "run" && $4 == id { print $1; exit }')
+          if [ -z "$tag" ]; then
+            version=$(python3 scripts/next_version.py --bump "$BUMP" "$sha")
+            if [ -n "$version" ]; then
+              tag="v$version"
+              object=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="version run $GITHUB_RUN_ID" -f object="$sha" -f type=commit --jq .sha)
+              gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object"
+            else
+              # An earlier run may have tagged this commit and then failed to
+              # start the build; nothing else ever would.
+              tag=$(git tag --points-at "$sha" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            fi
+          fi
+
+          # Assigned on its own so that a failed lookup fails the job instead of
+          # reading as "already built".
+          runs=0
+          if [ -n "$tag" ]; then
+            runs=$(gh run list --workflow release.yml --branch "$tag" --limit 1 --json databaseId --jq length)
+          fi
+          if [ -z "$tag" ] || [ "$runs" != 0 ]; then
+            echo "Nothing new to release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           gh workflow run release.yml --ref "$tag"
           echo "Started the release build for $tag." >> "$GITHUB_STEP_SUMMARY"

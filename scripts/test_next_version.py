@@ -13,6 +13,8 @@ class NextVersionTests(unittest.TestCase):
         self.assertEqual(level_of("feat: a"), "minor")
         self.assertEqual(level_of("feat(cli): a"), "minor")
         self.assertEqual(level_of("feat!: a"), "major")
+        self.assertEqual(level_of("FEAT: a"), "minor")
+        self.assertEqual(level_of("Fix!: a"), "major")
         self.assertEqual(level_of("fix: a\n\nBREAKING CHANGE: b"), "major")
         self.assertEqual(level_of("fix: a\n\nnot a BREAKING CHANGE: b"), "patch")
 
@@ -35,14 +37,14 @@ class NextVersionTests(unittest.TestCase):
         self.assertIsNone(next_version((0, 1, 0), []))
         self.assertIsNone(next_version(None, [], "major"))
 
-    def test_a_released_commit_can_be_promoted_once(self):
+    def test_a_forced_bump_renumbers_a_released_commit(self):
         self.assertEqual(next_version((0, 2, 0), [], "major"), "1.0.0")
-        self.assertIsNone(next_version((1, 0, 0), [], "major"))
-        self.assertIsNone(next_version((0, 2, 0), [], "minor"))
-        self.assertIsNone(next_version((0, 2, 1), [], "patch"))
+        self.assertEqual(next_version((0, 2, 0), [], "minor"), "0.3.0")
+        self.assertEqual(next_version((0, 2, 0), [], "patch"), "0.2.1")
 
     def test_first_release(self):
         self.assertEqual(next_version(None, ["feat: a"]), "0.1.0")
+        self.assertEqual(next_version(None, ["fix: a"], "major"), "1.0.0")
 
 
 if __name__ == "__main__":
