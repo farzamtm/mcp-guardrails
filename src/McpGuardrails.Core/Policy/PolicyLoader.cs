@@ -109,6 +109,7 @@ public static class PolicyLoader
         document.EffectiveApprovers.Validate(document.EffectiveRules);
         document.EffectiveScanners.Validate();
         document.EffectiveAccess.Validate();
+        document.EffectiveIntent.Validate(document.EffectiveApprovers);
         RequireIdentitySource(document);
 
         return document;

@@ -1,6 +1,7 @@
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Hosting;
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
@@ -35,8 +36,10 @@ internal sealed class ProxyStartup : IAsyncDisposable
         InjectionGate scanner,
         SecretGate secrets,
         ToolMetadataGate toolMetadata,
-        PinStartup pins)
+        PinStartup pins,
+        IntentStartup intent)
     {
+        Intent = intent;
         Serve = serve;
         LoggerFactory = loggerFactory;
         Upstream = upstream;
@@ -80,6 +83,9 @@ internal sealed class ProxyStartup : IAsyncDisposable
     /// <summary>The pin comparison, and the gate built from it.</summary>
     public PinStartup Pins { get; }
 
+    /// <summary>The intent gate, or none, and what to tell the operator about it.</summary>
+    public IntentStartup Intent { get; }
+
     /// <summary>Runs the shared startup.</summary>
     /// <param name="args">The full command line.</param>
     /// <param name="listing">
@@ -110,6 +116,23 @@ internal sealed class ProxyStartup : IAsyncDisposable
                 document.EffectiveAccess.OAuth);
         }
         catch (ServeOptionsException ex)
+        {
+            throw new CommandFailedException(2, ex.Message);
+        }
+
+        // The intent gate, if the policy enables one. Its context is read here,
+        // once, and before anything is spawned, pinned or audited: a file that
+        // cannot be used is fatal, because a launcher that passed one believes
+        // calls are checked, and refusing to start must leave nothing behind.
+        IntentStartup intent;
+        try
+        {
+            intent = IntentStartup.Create(
+                document.EffectiveIntent,
+                serve.IntentFile,
+                document.EffectiveScanners.EffectiveSecrets.IncludePii);
+        }
+        catch (IntentContextException ex)
         {
             throw new CommandFailedException(2, ex.Message);
         }
@@ -228,7 +251,8 @@ internal sealed class ProxyStartup : IAsyncDisposable
                 scanner,
                 secrets,
                 toolMetadata,
-                pins);
+                pins,
+                intent);
         }
         catch
         {

@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Hosting;
 using McpGuardrails.Core.Text;
 using McpGuardrails.Core.Upstream;
 using Microsoft.Extensions.DependencyInjection;
@@ -209,7 +210,9 @@ internal static class CliArgs
     {
         var operands = new List<string>();
 
-        for (var i = Array.IndexOf(args, command) + 1; i < args.Length; i++)
+        // The same lookup the command table dispatched on, so a flag value spelled
+        // like the command is not taken for it here either.
+        for (var i = CommandLine.IndexOfCommand(args, command) + 1; i < args.Length; i++)
         {
             if (valueFlags.Contains(args[i], StringComparer.Ordinal))
             {

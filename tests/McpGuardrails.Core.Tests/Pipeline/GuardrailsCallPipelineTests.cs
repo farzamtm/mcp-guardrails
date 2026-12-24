@@ -980,6 +980,20 @@ public sealed class GuardrailsCallPipelineTests
     }
 
     [Fact]
+    public async Task ACallWithNoParameters_ThatNeedsApproval_IsStillIdentified()
+    {
+        await using var h = await Harness.StartAsync("""
+            rules:
+              - name: ask-everything
+                decision: require_approval
+            """);
+
+        await h.CallAsync(parameters: null);
+
+        Assert.StartsWith("sha256:", h.Record.CallHash, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ABrokenAuditLog_RefusesEveryCallBeforeForwarding()
     {
         await using var h = await Harness.StartAsync();

@@ -41,6 +41,14 @@ public sealed class ServeOptionsTests
     }
 
     [Theory]
+    [InlineData("--intent-file", "")]
+    [InlineData("--intent-file", "  ")]
+    [InlineData("--bind", "")]
+    public void ABlankValue_IsAMissingValue(string flag, string value) =>
+        Assert.Contains("needs a value", Assert.Throws<ServeOptionsException>(
+            () => ServeOptions.Parse([flag, value], null)).Message, StringComparison.Ordinal);
+
+    [Theory]
     [InlineData("--port 8080")]
     [InlineData("--bind 127.0.0.1")]
     [InlineData("--transport stdio --port 8080")]
@@ -314,5 +322,32 @@ public sealed class ServeOptionsTests
             () => Parse("--transport http").EnsureEnforceable(new BudgetPolicy { Session = new BudgetLimits { MaxCalls = 1 } })).Message;
 
         Assert.Contains("'budgets.principal' with 'access.oauth'", message, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------- intent file
+
+    [Fact]
+    public void AnIntentFile_IsAcceptedOverStdio()
+    {
+        var options = Parse("--intent-file /run/user/1/task.txt");
+
+        Assert.Equal("/run/user/1/task.txt", options.IntentFile);
+        Assert.Equal(Transport.Stdio, options.Transport);
+        Assert.Null(ServeOptions.Default.IntentFile);
+    }
+
+    [Fact]
+    public void AnIntentFile_IsRefusedOverHttp()
+    {
+        var message = Rejected("--transport http --intent-file /tmp/task.txt");
+
+        Assert.Contains("--intent-file only applies to stdio", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnIntentFile_NeedsAValue_AndIsGivenOnce()
+    {
+        Assert.Contains("--intent-file needs a value", Rejected("--intent-file"), StringComparison.Ordinal);
+        Assert.Contains("more than once", Rejected("--intent-file a --intent-file b"), StringComparison.Ordinal);
     }
 }

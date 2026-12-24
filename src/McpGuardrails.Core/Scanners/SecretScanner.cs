@@ -433,7 +433,7 @@ public static class SecretScanner
         return redaction.Text;
     }
 
-    private static bool IsSensitiveField(string? name)
+    internal static bool IsSensitiveField(string? name)
     {
         if (name is null)
         {

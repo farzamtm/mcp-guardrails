@@ -48,6 +48,7 @@ guardrails go.
 | **Policy** | YAML allow / deny / require-approval rules, first match wins, matching on tool globs, MCP annotations and JSONPath predicates over the arguments. Refusals are written as prompts the agent can act on. | [policy](docs/policy.md) |
 | **Policy packs** | Ready-made, commented policies for popular servers - filesystem, GitHub, git, Postgres, fetch, Playwright, Supabase. `init` writes one reviewable policy file from them, and `policy test` checks that a policy decides the way its test cases say. | [packs](docs/packs.md) |
 | **Budgets** | Session, daily and per-caller caps on calls and on weighted cost; daily caps persist in SQLite and survive restarts. | [budgets](docs/budgets.md) |
+| **Intent verification** *(groundwork)* | Compares selected tool calls with the task a trusted launcher gave the proxy, and in `enforce` sends calls it cannot confirm to a human. This release ships the trusted context, decision rules and audit fields with a deterministic test judge; the local model comes next. Off unless the policy enables it. | [intent](docs/intent.md) |
 | **Human approval** | Holds a call until a person answers, at the client (MCP elicitation), via an HMAC-signed webhook, or in the local dashboard's inbox. Silence means no. | [approval](docs/approval.md) |
 | **Local dashboard** | `mcp-guardrails ui` serves a live browser view on a loopback port: the audit log, today's budget, what the scanners found, and an inbox for `mode: local_ui` approvals. Nothing a call carried is shown, only what happened to it. | [dashboard](docs/ui.md) |
 
@@ -449,6 +450,9 @@ locally.
 - **Published releases:** signed binaries, nuget.org, a container image.
 - **Network allowlists** for container isolation, beyond today's `none` and
   `bridge`.
+- **Intent verification, with a real model:** an embedded local judge,
+  shadow-mode replay reporting and opt-in enforcement, behind the gate that
+  [ships as groundwork](docs/intent.md) today.
 - **Slack approval**, and the Tasks/MRTR approval path for clients on the
   2026-07-28 protocol revision.
 

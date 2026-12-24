@@ -4,6 +4,7 @@ using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Budget;
+using McpGuardrails.Core.Intent;
 using McpGuardrails.Core.LocalUi;
 using McpGuardrails.Core.Packs;
 using McpGuardrails.Core.Pins;
@@ -99,6 +100,10 @@ namespace McpGuardrails.Core.Serialization;
 [JsonSerializable(typeof(PolicyTestDocument))]
 [JsonSerializable(typeof(PolicyTestTool))]
 [JsonSerializable(typeof(PolicyTestCase))]
+// The intent gate: its policy section, and the object it adds to an audit record.
+[JsonSerializable(typeof(IntentPolicy))]
+[JsonSerializable(typeof(IntentMode))]
+[JsonSerializable(typeof(IntentAudit))]
 // Where the local UI listens, read by every proxy with a local_ui rule.
 [JsonSerializable(typeof(UiRendezvousDocument))]
 // The dashboard's API: the state the page polls, and the answer it posts. Without

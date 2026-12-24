@@ -269,6 +269,14 @@ internal sealed class ServeCommand : ICliCommand
             document.EffectiveScanners.EffectiveSecrets,
             LocalUiApprovalChannel.CreateHandler);
 
+        // The intent gate was built by the shared startup; only serving warns.
+        var intent = startup.Intent;
+        var intentLog = startup.LoggerFactory.CreateLogger("McpGuardrails.Intent");
+        foreach (var warning in intent.Warnings)
+        {
+            intentLog.LogWarning("{Warning}", warning);
+        }
+
         var pipeline = new GuardrailsCallPipeline(
             startup.Upstream,
             startup.Audit,
@@ -282,7 +290,8 @@ internal sealed class ServeCommand : ICliCommand
             startup.Scanner,
             webhook,
             explain,
-            localUi);
+            localUi,
+            intent.Gate);
 
         // -------------------------------------------------------------------
         // Serve the aggregated tools.

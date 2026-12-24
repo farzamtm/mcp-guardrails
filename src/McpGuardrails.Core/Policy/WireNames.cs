@@ -37,7 +37,7 @@ public static class WireNames
         _ => throw Unknown(nameof(verdict), verdict),
     };
 
-    /// <summary>policy, budget, approval or scanner.</summary>
+    /// <summary>policy, budget, approval, scanner or intent.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not a defined source.</exception>
     public static string ToWireName(this DecisionSource source) => source switch
     {
@@ -45,6 +45,7 @@ public static class WireNames
         DecisionSource.Budget => "budget",
         DecisionSource.Approval => "approval",
         DecisionSource.Scanner => "scanner",
+        DecisionSource.Intent => "intent",
         _ => throw Unknown(nameof(source), source),
     };
 

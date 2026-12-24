@@ -53,6 +53,12 @@ public enum DecisionSource
     /// whose definition was withheld for looking like an injection.
     /// </summary>
     Scanner,
+
+    /// <summary>
+    /// The intent gate, when it could not confirm that a call matches what the
+    /// user asked for and sent it to a human.
+    /// </summary>
+    Intent,
 }
 
 /// <summary>

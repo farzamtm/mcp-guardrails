@@ -151,6 +151,21 @@ left to do, so `argument_hits_action` is absent.
 jq -r 'select(.argument_hits) | [.ts, .tool, (.argument_hits | join(","))] | @tsv' ~/.mcp-guardrails/audit.jsonl
 ```
 
+A call the [intent gate](intent.md) checked carries an `intent` object with the
+mode, a status (`match`, `mismatch`, `uncertain`, `missing_context`,
+`unsafe_input`, `invalid_response`, `timeout`, `unavailable` or `abandoned`), a
+fixed reason code, the model label and prompt version, `elapsed_ms`, and
+`approval_added`: whether the gate turned an allow into a question. It never
+holds the instruction, the arguments or model output, and it is absent unless
+the policy enables the gate and the call was one it looked at.
+
+```json
+{"ts":"2026-12-22T09:30:00.120000+00:00","event":"tool_call","tool":"github__add_issue_comment",
+ "decision":"allow","intent":{"mode":"shadow","status":"mismatch","reason":"action_changed",
+ "model":"fake-v1","prompt_version":"v1","elapsed_ms":2.1,"approval_added":false},
+ "duration_ms":8.3,"is_error":false}
+```
+
 When the classifier ran, there are up to three more fields:
 
 - `classifier`: `benign`, `injection`, `timed_out` or `failed`
