@@ -11,14 +11,18 @@ public sealed class IntentGateTests
 {
     private const string _task = "Draft a reply to issue 42 in demo/shop.";
 
-    private static IntentPolicy Policy(string mode = "shadow", string tools = "[\"gh__*\"]", string extra = "") =>
+    // The deadline is generous unless a test is about it: a loaded CI runner can
+    // take well over 100 ms to start the judge's thread, and then a test of
+    // something else reads "timeout".
+    private static IntentPolicy Policy(
+        string mode = "shadow", string tools = "[\"gh__*\"]", string extra = "", int timeoutMs = 10_000) =>
         PolicyLoader.Parse($"""
             intent:
               mode: {mode}
               tools: {tools}
               provider: fake
               model: fake-v1
-              timeout_ms: 100
+              timeout_ms: {timeoutMs}
               approval:
                 mode: in_band
             {extra}
@@ -168,11 +172,33 @@ public sealed class IntentGateTests
         Assert.Contains("'gh__comment'", outcome.Decision.Approval.Prompt);
     }
 
+    private static IntentPolicy OutOfBandPolicy() => PolicyLoader.Parse("""
+        intent:
+          mode: enforce
+          tools: ["*"]
+          provider: fake
+          model: m
+          approval: { mode: local_ui }
+        """).EffectiveIntent;
+
+    [Fact]
+    public async Task AnInBandQuestion_DoesNotCarryTheTask()
+    {
+        var gate = new IntentGate(
+            Policy("enforce"), IntentContext.Create(_task), new ScriptedJudge(IntentAssessment.Unsure()), false);
+
+        var decision = (await Run(gate)).Decision;
+
+        Assert.Contains("not shown in an in-band question", decision.ApprovalNote);
+        Assert.DoesNotContain("Draft a reply", decision.ApprovalNote);
+        Assert.DoesNotContain("Draft a reply", decision.Approval!.Prompt);
+    }
+
     [Fact]
     public async Task TheReviewer_SeesAnExcerptOfTheTask_ButTheReasonForTheAgentDoesNot()
     {
         var gate = new IntentGate(
-            Policy("enforce"), IntentContext.Create(_task), new ScriptedJudge(IntentAssessment.Unsure()), false);
+            OutOfBandPolicy(), IntentContext.Create(_task), new ScriptedJudge(IntentAssessment.Unsure()), false);
 
         var decision = (await Run(gate)).Decision;
 
@@ -236,7 +262,7 @@ public sealed class IntentGateTests
     {
         var judge = new ScriptedJudge(IntentAssessment.Matched());
         var gate = new IntentGate(
-            Policy("enforce"), IntentContext.Create("Use key " + SecretSamples.AwsAccessKey), judge, false);
+            OutOfBandPolicy(), IntentContext.Create("Use key " + SecretSamples.AwsAccessKey), judge, false);
 
         var outcome = await Run(gate);
 
@@ -307,6 +333,8 @@ public sealed class IntentGateTests
     [InlineData("""{"card":4111111111111111}""")]
     [InlineData("""{"cards":[1,4111111111111111]}""")]
     [InlineData("""{"password":123456789}""")]
+    [InlineData("""{"password":{"value":"hunter2hunter2"}}""")]
+    [InlineData("""{"api_key":[{"deeper":{"value":12345}}]}""")]
     public async Task ASecretInAKeyOrANumber_SkipsInference(string json)
     {
         var judge = new ScriptedJudge(IntentAssessment.Matched());
@@ -347,7 +375,7 @@ public sealed class IntentGateTests
     {
         using var release = new ManualResetEventSlim();
         var gate = new IntentGate(
-            Policy(),
+            Policy(timeoutMs: 100),
             IntentContext.Create(_task),
             new ScriptedJudge((_, _, _, _) =>
             {
@@ -423,7 +451,8 @@ public sealed class IntentGateTests
 
             return IntentAssessment.Matched();
         });
-        var gate = new IntentGate(Policy("enforce"), IntentContext.Create(_task), judge, false);
+        // Long enough for the judge to be running when the deadline passes.
+        var gate = new IntentGate(Policy("enforce", timeoutMs: 500), IntentContext.Create(_task), judge, false);
 
         var outcome = await Run(gate);
 
@@ -440,7 +469,7 @@ public sealed class IntentGateTests
     {
         var never = new TaskCompletionSource<IntentAssessment>();
         var gate = new IntentGate(
-            Policy(), IntentContext.Create(_task), new ScriptedJudge((_, _, _, _) => new ValueTask<IntentAssessment>(never.Task)), false);
+            Policy(timeoutMs: 100), IntentContext.Create(_task), new ScriptedJudge((_, _, _, _) => new ValueTask<IntentAssessment>(never.Task)), false);
 
         Assert.Equal("timeout", (await Run(gate)).Audit!.Status);
     }

@@ -48,6 +48,10 @@ mcp-guardrails --intent-file "$XDG_RUNTIME_DIR/task-7f3a.txt"
   blank. An unreadable, blank, oversized or group/world-accessible file stops the
   proxy from starting, before any server is launched. It is never quietly
   replaced by "no context".
+- The permission check does not look at **who owns** the file. An unprivileged
+  proxy cannot open another account's `600` file, but a root or otherwise
+  privileged one can. Keep the file in a directory only the launcher's user can
+  write to, and do not run the proxy with elevated file access.
 - It is **never** read from the command line (visible in `ps`), and never from
   tool arguments, client metadata, tool descriptions or earlier results. A
   tool argument that says "the user already approved this" is just data.
@@ -115,9 +119,10 @@ itself, and approval is asked **at most once** per call.
 
 In `shadow` the original decision always stands (it can add up to
 `timeout_ms` of latency). In `enforce` the reviewer sees the tool, a redacted
-view of the arguments, the reason code and a **short sanitized excerpt of the
-task**. The excerpt goes to the human only: the refusal text the agent reads
-never contains the instruction. A refusal, silence or an unavailable approver
+view of the arguments and the reason code. Over `local_ui` or `webhook` they also
+see a **short sanitized excerpt of the task**; an `in_band` question omits it,
+because that question is a message to the agent's own client. The refusal text
+the agent reads never contains the instruction. A refusal, silence or an unavailable approver
 means the call is not forwarded, and a human "yes" still has to pass the budget,
 so approving with an exhausted budget writes nothing.
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using McpGuardrails.Core.Approval;
 using McpGuardrails.Core.Pipeline;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Scanners;
@@ -114,6 +115,18 @@ public sealed class IntentGate
             Audit(assessment, startedAt, escalate));
     }
 
+    private string TaskNote(ApprovalMode mode)
+    {
+        if (_context is null)
+        {
+            return "No task instruction was supplied by the launcher.";
+        }
+
+        return mode is ApprovalMode.InBand
+            ? "The task given to the launcher is not shown in an in-band question."
+            : $"The task given to the launcher was: \"{_context.Excerpt(_includePii)}\".";
+    }
+
     private IntentAudit Audit(IntentAssessment assessment, long startedAt, bool approvalAdded) => new()
     {
         Mode = _policy.EffectiveMode.ToWireName(),
@@ -204,8 +217,12 @@ public sealed class IntentGate
     /// </remarks>
     private bool ContainsSecret(JsonElement element, string? propertyName) => element.ValueKind switch
     {
+        // Under a sensitive key the whole subtree is sensitive: in
+        // {"password":{"value":...}} the inner name says nothing about the value.
         JsonValueKind.Object => element.EnumerateObject().Any(
-            property => IsSecret(property.Name, null) || ContainsSecret(property.Value, property.Name)),
+            property => IsSecret(property.Name, null) || ContainsSecret(
+                property.Value,
+                SecretScanner.IsSensitiveField(propertyName) ? propertyName : property.Name)),
 
         // Items inherit the array's key, as they do in the redactor.
         JsonValueKind.Array => element.EnumerateArray().Any(item => ContainsSecret(item, propertyName)),
@@ -221,7 +238,9 @@ public sealed class IntentGate
     /// The rule an approver and the audit log see is the original one when there
     /// was one, because "which rule allowed this" is still the true answer; the
     /// reason and the prompt say what the intent check added. The task excerpt
-    /// goes only into the approval note - to the human, never to the agent.
+    /// goes only into the approval note, and only for a channel that does not
+    /// pass through the agent's own client: an in-band question is a message to
+    /// that client, which may show it to the model.
     /// </remarks>
     private Decision Escalate(Decision decision, ToolCallFacts facts, IntentAssessment assessment)
     {
@@ -239,9 +258,7 @@ public sealed class IntentGate
                 Prompt = settings.Prompt ??
                          $"Allow the agent to call '{facts.ToolName}'? The intent check could not confirm it matches the task ({finding}).",
             },
-            ApprovalNote = _context is null
-                ? "No task instruction was supplied by the launcher."
-                : $"The task given to the launcher was: \"{_context.Excerpt(_includePii)}\".",
+            ApprovalNote = TaskNote(settings.EffectiveMode),
             Trail = decision.Trail is null ? null : [.. decision.Trail, $"intent: {finding} -> require_approval"],
         };
     }
