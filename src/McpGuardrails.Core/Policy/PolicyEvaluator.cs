@@ -67,8 +67,6 @@ public sealed class PolicyEvaluator
                     // out what the policy already worked out.
                     Cost = rule.EffectiveCost,
 
-                    FromCatchAll = rule.EffectiveMatch.IsCatchAll,
-
                     // Same reasoning for the approval settings: the rule knows
                     // who to ask and how long to wait, and the gate that needs
                     // that runs after evaluation is over.

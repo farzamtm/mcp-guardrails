@@ -186,7 +186,9 @@ public sealed class GuardrailsCallPipeline
 
         if (requestedName is not null && _upstream.TryGetUnavailable(requestedName, out var unavailable))
         {
-            return Error(UnavailableMessage(requestedName, unavailable));
+            return Error(
+                $"Tool '{requestedName}' belongs to server '{unavailable.Name}', which is not available in " +
+                $"this session. {unavailable.Reason} Tell the user; calling it again will not help.");
         }
 
         if (requestedName is null ||
@@ -213,10 +215,6 @@ public sealed class GuardrailsCallPipeline
             return Error($"Refused '{requestedName}': {needed.Message} Tell the user; calling it again will not help.");
         }
     }
-
-    private static string UnavailableMessage(string toolName, UnavailableUpstream server) =>
-        $"Tool '{toolName}' belongs to server '{server.Name}', which is not available in " +
-        $"this session. {server.Reason} Tell the user; calling it again will not help.";
 
     private static string ToolName(CallToolRequestParams? parameters) =>
         parameters?.Name ?? UnnamedTool;
@@ -444,16 +442,7 @@ public sealed class GuardrailsCallPipeline
             return await next(cancellationToken);
         }
 
-        // A server that did not start lists no tools, so rules scoped to it miss
-        // and a catch-all deny answers instead, telling the model to ask for a
-        // rule that would not help. The call stays refused and audited under
-        // that rule; only the model is told the actual problem. Every other
-        // refusal is about this call and keeps its own words - and a caller an
-        // explicit rule denies is not shown the server's connection error.
-        var text = decision is { Source: DecisionSource.Policy, FromCatchAll: true } &&
-                   _upstream.TryGetUnavailable(toolName, out var unavailable)
-            ? UnavailableMessage(toolName, unavailable)
-            : decision.ToModelMessage();
+        var text = decision.ToModelMessage();
 
         // The evaluator only builds a trail when asked to explain, and later gates
         // only extend one that exists, so its presence is the --explain switch.

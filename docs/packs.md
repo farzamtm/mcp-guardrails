@@ -76,8 +76,9 @@ above it matched:
   - name: deny-everything-else
     decision: deny
     message: >-
-      No policy rule allows this tool. Do not retry; ask the user to add a rule
-      for it to the guardrails policy.
+      No policy rule allows this call. Do not retry. Ask the user to check that the
+      tool exists and that its server started (the proxy's log says why if not, such
+      as a missing login) before adding a rule for it to the guardrails policy.
 ```
 
 Every pack already decides every tool on its own server, so what this rule
@@ -85,6 +86,10 @@ refuses is everything else: servers no pack covers, a server you add or rename
 later, and tool names no server advertises. `init` names the uncovered servers
 when it runs, and says so when none of your configured servers is covered, in
 which case every tool call is denied.
+
+A server that did not start, for example one that still needs a login, lists no
+tools, so its pack's rules cannot match and this rule refuses its calls too. The
+refusal does not say why the server failed; the proxy's log does, at startup.
 
 To loosen it, pick one:
 

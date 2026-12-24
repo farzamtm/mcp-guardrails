@@ -90,9 +90,13 @@ public static class PolicyComposer
         text.Append("  # require_approval to be asked instead, or delete it to allow unmatched calls.\n");
         text.Append($"  - name: {CatchAllRule}\n");
         text.Append("    decision: deny\n");
+        // It answers for names it cannot vouch for - a mistyped tool, or one whose
+        // server never started - so it must not promise that a rule would help.
+        // Fixed text, so no caller is shown why a server failed; the proxy's log is.
         text.Append("    message: >-\n");
-        text.Append("      No policy rule allows this tool. Do not retry; ask the user to add a rule\n");
-        text.Append("      for it to the guardrails policy.\n");
+        text.Append("      No policy rule allows this call. Do not retry. Ask the user to check that the\n");
+        text.Append("      tool exists and that its server started (the proxy's log says why if not, such\n");
+        text.Append("      as a missing login) before adding a rule for it to the guardrails policy.\n");
 
         return text.ToString();
     }
