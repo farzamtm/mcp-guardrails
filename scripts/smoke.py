@@ -3001,6 +3001,7 @@ def run_packs_phase() -> tuple[int, list[str]]:
     check.expect(
         first.returncode == 0
         and "pack filesystem -> server 'fs'" in first.stderr
+        and "denied by the last rule, 'deny-everything-else'" in first.stderr
         and os.path.exists(PACKS_POLICY),
         f"init: recognizes the built-in server, writes a policy ({first.returncode})",
     )
@@ -3020,8 +3021,16 @@ def run_packs_phase() -> tuple[int, list[str]]:
         and "--force" in refused.stderr,
         "init: an edited policy is not replaced without --force, and the diff is shown",
     )
+    check.expect(
+        "note: calls no rule matches" not in refused.stderr,
+        "init: a refused overwrite does not claim the old policy denies anything",
+    )
     forced = run_cli(["init", "-o", PACKS_POLICY, "--force"], {})
     check.expect(forced.returncode == 0, "init --force: replaces it")
+    check.expect(
+        "note: calls no rule matches" in forced.stderr,
+        "init --force: says unmatched calls are denied once the policy is written",
+    )
 
     valid = run_cli(["validate", "--policy", PACKS_POLICY], {})
     check.expect(
@@ -3055,6 +3064,45 @@ def run_packs_phase() -> tuple[int, list[str]]:
         and "fs-approve-changes" in failing.stdout,
         "policy test: a wrong expectation fails with the decision trail",
     )
+
+    # No server any pack knows: the policy is the catch-all alone, not no file.
+    unknown = f"{PACKS_DIR}/unrecognized-servers.yaml"
+    deny_all = f"{PACKS_DIR}/deny-all.yaml"
+    if os.path.exists(deny_all):
+        os.remove(deny_all)
+    with open(unknown, "w", encoding="utf-8") as handle:
+        handle.write(
+            "version: 1\nservers:\n  homegrown:\n"
+            "    command: node\n    env_isolation: true\n"
+        )
+    bare = run_cli(["init", "--servers", unknown, "-o", deny_all], {})
+    check.expect(
+        bare.returncode == 0
+        and "configured server (homegrown)" in bare.stderr
+        and os.path.exists(deny_all),
+        f"init: no recognized server still writes a policy ({bare.returncode})",
+    )
+    checked = run_cli(["validate", "--servers", unknown, "--policy", deny_all], {})
+    check.expect(
+        checked.returncode == 0 and "warning" not in checked.stdout,
+        f"validate: the deny-all policy is valid (got {checked.returncode})",
+    )
+    failures, lines = run_session(
+        [
+            (
+                call(1, "fs__read_text_file", {"path": PACKS_READABLE}),
+                "packs: the deny-all policy refuses even a read",
+                lambda r: denied_with(r, "deny-everything-else"),
+            ),
+        ],
+        {"GUARDRAILS_POLICY": deny_all, "GUARDRAILS_AUDIT": PACKS_AUDIT},
+        handshake=True,
+    )
+    check.failures += failures
+    stderr.extend(lines)
+    # The phase's audit assertions below are about the next session alone.
+    if os.path.exists(PACKS_AUDIT):
+        os.remove(PACKS_AUDIT)
 
     failures, lines = run_session(
         [
@@ -3090,6 +3138,13 @@ def run_packs_phase() -> tuple[int, list[str]]:
                 call(5, "fs__write_file", {"path": PACKS_DECLINED, "content": "x"}),
                 "packs: an ordinary write asks the human, who declines",
                 lambda r: bool(r.get("isError")),
+            ),
+            (
+                # No server advertises it, so no pack rule can match: the same
+                # position a server without a pack is in.
+                call(6, "nopack__anything", {}),
+                "packs: a call no rule covers is refused",
+                lambda r: denied_with(r, "deny-everything-else"),
             ),
         ],
         {"GUARDRAILS_POLICY": PACKS_POLICY, "GUARDRAILS_AUDIT": PACKS_AUDIT},

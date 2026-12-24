@@ -67,12 +67,14 @@ public static class PackSelection
 
         if (requests.Count == 0)
         {
+            // Recognizing none of them is not an error: the policy is then the
+            // catch-all alone, which is still enforced, where writing nothing
+            // would leave every call allowed. With no server at all there is
+            // nothing to protect, and more likely the wrong servers file.
             assignments.AddRange(Suggest(catalog, servers));
-            if (assignments.Count == 0)
+            if (servers.Count == 0)
             {
-                errors.Add(
-                    "No pack recognizes any configured server. Name one with --pack <pack>=<server>; " +
-                    $"the packs are {string.Join(", ", catalog.All.Select(pack => pack.Name))}.");
+                errors.Add("No server is configured, so there is nothing to write a policy for.");
             }
         }
 

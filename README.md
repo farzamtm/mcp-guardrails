@@ -239,6 +239,11 @@ mcp-guardrails scan                                     # check every server's t
 mcp-guardrails ui                                       # watch the audit log and answer approvals in a browser
 ```
 
+A policy from `init` **denies every call no rule matches**, so a server no pack
+covers is blocked until you add rules for it. See
+[unmatched calls are denied](docs/packs.md#unmatched-calls-are-denied) for how
+to loosen that.
+
 [docs/demo.md](docs/demo.md) walks through exactly that with Claude Code and a
 planted prompt injection, in about five minutes. See
 [docs/servers.md](docs/servers.md) for the servers file,
@@ -345,8 +350,11 @@ complete reference, including the sharp edges, is in
 
 Or start from the packs: `mcp-guardrails init --pack github=gh` writes the
 GitHub pack's rules for a server named `gh`, each with a comment saying why it
-is there. Then check the policy behaves, not just parses, with
-`mcp-guardrails policy test` and a file of example calls (see
+is there. Unlike a hand-written policy, where an unmatched call is allowed, the
+generated file ends with a rule that
+[denies it](docs/packs.md#unmatched-calls-are-denied). Then check the policy
+behaves, not just parses, with `mcp-guardrails policy test` and a file of example
+calls (see
 [testing a policy](docs/policy.md#testing-a-policy)).
 
 ## How it works
