@@ -88,9 +88,9 @@ public sealed class PolicyComposerTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    public void DescribeUnmatched_NoServerCovered_SaysEverythingIsDenied(int configured)
+    [InlineData(0, "configured server, so")]
+    [InlineData(2, "configured server (s0, s1), so")]
+    public void DescribeUnmatched_NoServerCovered_SaysEverythingIsDenied_AndNamesThem(int configured, string expected)
     {
         var unassigned = Enumerable.Range(0, configured).Select(i => $"s{i}").ToList();
 
@@ -98,6 +98,7 @@ public sealed class PolicyComposerTests
 
         Assert.Equal(2, messages.Count);
         Assert.Contains("denies every tool call", messages[0]);
+        Assert.Contains(expected, messages[0]);
     }
 
     [Fact]

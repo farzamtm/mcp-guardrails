@@ -103,6 +103,13 @@ public sealed record Decision(
     /// <summary>Which guardrail decided this.</summary>
     public DecisionSource Source { get; init; } = DecisionSource.Policy;
 
+    /// <summary>True when the rule that matched has no conditions: a catch-all.</summary>
+    /// <remarks>
+    /// Such a rule decides what no other rule did, so it says nothing about this
+    /// call in particular. False for the default allow, where no rule matched.
+    /// </remarks>
+    public bool FromCatchAll { get; init; }
+
     /// <summary>
     /// How to ask for approval, when the verdict is <see cref="Verdict.RequireApproval"/>.
     /// </summary>

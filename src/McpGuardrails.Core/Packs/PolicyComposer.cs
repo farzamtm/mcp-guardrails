@@ -117,8 +117,9 @@ public static class PolicyComposer
         {
             // The packs' allow rules are scoped to their own server, so with no
             // configured server among them not one of those rules can fire.
+            var names = unassigned.Count > 0 ? $" ({string.Join(", ", unassigned)})" : string.Empty;
             messages.Add(
-                "warning: no allow rule applies to any configured server, so this policy " +
+                $"warning: no allow rule applies to any configured server{names}, so this policy " +
                 "denies every tool call. Name a configured server with --pack <pack>=<server>, " +
                 "or add your own rules.");
         }
