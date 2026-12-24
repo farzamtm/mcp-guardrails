@@ -58,15 +58,11 @@ internal sealed class InitCommand : ICliCommand
             await Console.Error.WriteLineAsync($"pack {assignment.Pack.Name} -> server '{assignment.Server}' ({assignment.Reason})");
         }
 
-        foreach (var message in PolicyComposer.DescribeUnmatched(selection.Unassigned, servers.Count))
-        {
-            await Console.Error.WriteLineAsync(message);
-        }
-
         var output = CliArgs.Value(args, "-o") ?? CliPaths.ConfigPath("GUARDRAILS_POLICY", "policy.yaml");
         if (output == "-")
         {
             Console.Write(policy);
+            await DescribeUnmatchedAsync();
             return 0;
         }
 
@@ -76,6 +72,7 @@ internal sealed class InitCommand : ICliCommand
             if (existing.ReplaceLineEndings("\n") == policy)
             {
                 await Console.Error.WriteLineAsync($"{output} is already up to date.");
+                await DescribeUnmatchedAsync();
                 return 0;
             }
 
@@ -90,8 +87,19 @@ internal sealed class InitCommand : ICliCommand
         }
 
         WriteAtomically(output, policy);
+        await DescribeUnmatchedAsync();
         await Console.Error.WriteLineAsync($"Wrote {output}. Check it with: mcp-guardrails validate --policy {output}");
         return 0;
+
+        // Said only once the generated policy is the one the user has: after a
+        // refused overwrite the old file stays in force, and "denied" would be false.
+        async Task DescribeUnmatchedAsync()
+        {
+            foreach (var message in PolicyComposer.DescribeUnmatched(selection.Unassigned, servers.Count))
+            {
+                await Console.Error.WriteLineAsync(message);
+            }
+        }
     }
 
     /// <summary>The servers init matches packs against.</summary>

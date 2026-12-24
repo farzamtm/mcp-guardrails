@@ -3011,8 +3011,16 @@ def run_packs_phase() -> tuple[int, list[str]]:
         and "--force" in refused.stderr,
         "init: an edited policy is not replaced without --force, and the diff is shown",
     )
+    check.expect(
+        "note: calls no rule matches" not in refused.stderr,
+        "init: a refused overwrite does not claim the old policy denies anything",
+    )
     forced = run_cli(["init", "-o", PACKS_POLICY, "--force"], {})
     check.expect(forced.returncode == 0, "init --force: replaces it")
+    check.expect(
+        "note: calls no rule matches" in forced.stderr,
+        "init --force: says unmatched calls are denied once the policy is written",
+    )
 
     valid = run_cli(["validate", "--policy", PACKS_POLICY], {})
     check.expect(
