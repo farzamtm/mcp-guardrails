@@ -17,6 +17,9 @@ public sealed class CommandLineTests
     [InlineData("--servers --explain scan", "scan", 2)]
     [InlineData("--intent-file", "scan", -1)]
     [InlineData("pins accept fs import", "pins", 0)]
+    [InlineData("--servers ui", "ui", -1)]
+    [InlineData("-o ui init", "ui", -1)]
+    [InlineData("--url ui", "ui", -1)]
     public void AFlagsValue_IsNotACommand(string commandLine, string name, int expected) =>
         Assert.Equal(expected, IndexOf(commandLine, name));
 

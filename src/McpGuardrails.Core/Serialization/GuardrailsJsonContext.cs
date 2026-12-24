@@ -106,4 +106,8 @@ namespace McpGuardrails.Core.Serialization;
 [JsonSerializable(typeof(IntentAudit))]
 // Where the local UI listens, read by every proxy with a local_ui rule.
 [JsonSerializable(typeof(UiRendezvousDocument))]
+// The dashboard's API: the state the page polls, and the answer it posts. Without
+// these, an AOT binary would serve the page an empty object.
+[JsonSerializable(typeof(DashboardState))]
+[JsonSerializable(typeof(UiDecision))]
 internal sealed partial class GuardrailsJsonContext : JsonSerializerContext;

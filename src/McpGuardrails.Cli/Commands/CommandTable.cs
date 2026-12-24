@@ -44,6 +44,7 @@ internal static class CommandTable
         ("policy", () => new PolicyCommand()),
         ("scan", () => new ScanCommand()),
         ("auth", () => new AuthCommand()),
+        ("ui", () => new UiCommand()),
     ];
 
     /// <summary>Runs the named subcommand, or serves when none is named.</summary>

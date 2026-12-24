@@ -13,7 +13,8 @@ public static class CommandLine
     private static readonly HashSet<string> _valueFlags = new(StringComparer.Ordinal)
     {
         "--transport", "--port", "--bind", "--intent-file", "--servers",
-        "--policy", "--path", "--client", "--from", "--pack",
+        "--policy", "--path", "--client", "--from", "--pack", "--command", "--header",
+        "--timeout", "--url", "-o",
     };
 
     /// <summary>

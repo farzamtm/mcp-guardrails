@@ -49,7 +49,8 @@ guardrails go.
 | **Policy packs** | Ready-made, commented policies for popular servers - filesystem, GitHub, git, Postgres, fetch, Playwright, Supabase. `init` writes one reviewable policy file from them, and `policy test` checks that a policy decides the way its test cases say. | [packs](docs/packs.md) |
 | **Budgets** | Session, daily and per-caller caps on calls and on weighted cost; daily caps persist in SQLite and survive restarts. | [budgets](docs/budgets.md) |
 | **Intent verification** *(groundwork)* | Compares selected tool calls with the task a trusted launcher gave the proxy, and in `enforce` sends calls it cannot confirm to a human. This release ships the trusted context, decision rules and audit fields with a deterministic test judge; the local model comes next. Off unless the policy enables it. | [intent](docs/intent.md) |
-| **Human approval** | Holds a call until a person answers, at the client (MCP elicitation) or via an HMAC-signed webhook. Silence means no. | [approval](docs/approval.md) |
+| **Human approval** | Holds a call until a person answers, at the client (MCP elicitation), via an HMAC-signed webhook, or in the local dashboard's inbox. Silence means no. | [approval](docs/approval.md) |
+| **Local dashboard** | `mcp-guardrails ui` serves a live browser view on a loopback port: the audit log, today's budget, what the scanners found, and an inbox for `mode: local_ui` approvals. Nothing a call carried is shown, only what happened to it. | [dashboard](docs/ui.md) |
 
 ### Detect what the tools send back
 
@@ -120,7 +121,71 @@ servers file, the proxy fronts the official filesystem MCP server, started with
 (`GUARDRAILS_SANDBOX`, by default `guardrails-sandbox` in the system temp
 directory). That is the setup the Quickstart below uses.
 
+## Limitations
+
+This is a policy point and a flight recorder for tool calls, plus a heuristic
+label on what comes back. It is not a sandbox, not an authentication layer and
+not a filter that stops prompt injection. What that means in practice:
+
+- **Open by default.** When no rule matches, the call goes through, and a
+  missing policy file means no policy at all. Add a catch-all deny at the
+  bottom of your policy to close it.
+  ([details](docs/threat-model.md#smaller-sharp-edges))
+- **Scanners match patterns.** The injection, argument and secret checks look
+  for known shapes in English. A paraphrase, another language, an encoding, a
+  look-alike character or a payload split across blocks gets past them, and
+  images, audio and binary resources are not scanned. The default action
+  `annotate` still delivers the payload, with a warning around it, and
+  `audit` for argument checks logs a hit without refusing the call. The
+  policy on the next call is the stronger defence.
+  ([scanner](docs/threat-model.md#the-scanner-is-a-label-not-a-filter),
+  [arguments](docs/threat-model.md#argument-detectors-classify-they-do-not-contain))
+- **A permitted call is a permitted call.** `allow fs__write_file` lets the
+  agent write the wrong thing to the right place. Path prefix rules compare
+  the literal string, so path containment stays the server's job.
+  ([details](docs/threat-model.md#a3-confused-or-over-eager-agent))
+- **Approval is only as good as the person and the client.** The approver
+  sees a summary with long values cut. A client set to auto-accept elicitation
+  turns every `require_approval` into `allow`, and `on_timeout: allow` is
+  fail-open by choice. A client with no way to ask is a denial, not a bypass.
+  ([details](docs/threat-model.md#approval-has-limits-of-its-own))
+- **Servers are not contained unless you contain them.** A downstream server
+  runs as you, with your files and network. Container isolation and
+  environment isolation narrow that, and both are opt-in. Annotations such as
+  `readOnlyHint` are taken at face value at runtime.
+  ([details](docs/threat-model.md#what-a-downstream-server-can-still-do))
+- **Pins detect change, not malice.** A server that is hostile from its first
+  start is pinned hostile, and a tool whose definition stays the same can still
+  behave differently.
+  ([details](docs/threat-model.md#pins-detect-change-not-malice))
+- **Coarse identity.** Over stdio there is no user attribution. Over HTTP
+  there is one shared token, or OAuth tokens that are validated, not
+  introspected, so a revoked token works until it expires. There is no TLS.
+  ([details](docs/threat-model.md#authentication-is-coarse))
+- **The audit log is evidence, not proof.** It has no tamper evidence, secret
+  redaction is pattern matching, and a call killed mid-flight leaves no line.
+  ([details](docs/threat-model.md#the-audit-log-is-evidence-not-proof))
+- **Local attackers are out of scope.** Anyone who can write the policy, servers
+  file, pins file or audit log has already won.
+  ([details](docs/threat-model.md#a4-local-attacker-with-file-access))
+- **Not built yet:** Slack approval, the Tasks/MRTR approval path, a container
+  network allowlist, and reloading policy without a restart.
+  ([list](docs/threat-model.md#not-yet-planned))
+
+The [threat model](docs/threat-model.md) has the full version, with a pointer
+into the code for every mitigation.
+
 ## Quickstart
+
+**No .NET installed?** Docker is enough to re-run the unit tests and the
+end-to-end demo against a real downstream server:
+
+```bash
+docker build -f Dockerfile.try -t mcp-guardrails-try . && docker run --rm mcp-guardrails-try
+```
+
+It ends with `ALL OK` when every check passes. To use the proxy itself, follow
+the steps below or see [Install](#install).
 
 Requirements: the [.NET 10 SDK](https://dotnet.microsoft.com/download), Node.js
 (for the downstream server), and Python 3 (only for the end-to-end test).
@@ -172,7 +237,13 @@ mcp-guardrails wrap --client claude-desktop
 mcp-guardrails init                                     # a policy from the packs for your servers
 mcp-guardrails validate                                 # check the servers file and policy
 mcp-guardrails scan                                     # check every server's tool definitions
+mcp-guardrails ui                                       # watch the audit log and answer approvals in a browser
 ```
+
+A policy from `init` **denies every call no rule matches**, so a server no pack
+covers is blocked until you add rules for it. See
+[unmatched calls are denied](docs/packs.md#unmatched-calls-are-denied) for how
+to loosen that.
 
 [docs/demo.md](docs/demo.md) walks through exactly that with Claude Code and a
 planted prompt injection, in about five minutes. See
@@ -280,8 +351,11 @@ complete reference, including the sharp edges, is in
 
 Or start from the packs: `mcp-guardrails init --pack github=gh` writes the
 GitHub pack's rules for a server named `gh`, each with a comment saying why it
-is there. Then check the policy behaves, not just parses, with
-`mcp-guardrails policy test` and a file of example calls (see
+is there. Unlike a hand-written policy, where an unmatched call is allowed, the
+generated file ends with a rule that
+[denies it](docs/packs.md#unmatched-calls-are-denied). Then check the policy
+behaves, not just parses, with `mcp-guardrails policy test` and a file of example
+calls (see
 [testing a policy](docs/policy.md#testing-a-policy)).
 
 ## How it works
@@ -354,6 +428,8 @@ The smoke test covers, among other things:
   remote upstream, plus `validate` and `wrap`/`unwrap`;
 - a tool that changes between restarts, caught by its pin and accepted with
   `pins accept`, and `scan` over a clean and a hostile server;
+- the dashboard's token and host checks, an audit view that never shows what a
+  call carried, and an approval asked and answered through it;
 - OAuth access tokens from a fixture authorization server, and `auth login`
   against an OAuth-protected remote;
 - a server in a container that cannot read the host, reach the network or
@@ -368,10 +444,6 @@ locally.
 
 ## Roadmap
 
-- **Local dashboard** (`mcp-guardrails ui`): a live view of the audit log,
-  budget usage and findings, and an approval inbox in the browser. The proxy
-  side, `approval.mode: local_ui`, is in place; the dashboard that answers it
-  is next.
 - **Server catalog** (`mcp-guardrails add <server>`): known servers with a
   pinned version or image digest, a recommended policy pack and recommended
   isolation settings, reviewed in this repository like code.

@@ -7,9 +7,13 @@ namespace McpGuardrails.Cli.Commands;
 /// <c>init</c>: writes a policy file from the built-in packs.
 /// </summary>
 /// <remarks>
+/// The policy it writes denies every call no rule matches, unlike the
+/// evaluator's own default, and <c>init</c> says so.
+///
 /// <c>--pack github=gh</c> applies a pack to a named server; <c>--pack github</c>
 /// applies it to every configured server it recognizes; no <c>--pack</c> at all
-/// applies whichever pack recognizes each server. <c>--list</c> shows the packs.
+/// applies whichever pack recognizes each server, and when none does the policy
+/// is the catch-all deny alone. <c>--list</c> shows the packs.
 ///
 /// Writes to <c>-o &lt;path&gt;</c>, else the policy path the proxy would read,
 /// and <c>-o -</c> prints it. An existing file is never replaced silently: if
@@ -35,7 +39,8 @@ internal sealed class InitCommand : ICliCommand
         }
 
         var requests = CliArgs.Values(args, "--pack").Select(PackRequest.Parse).ToList();
-        var selection = PackSelection.Resolve(catalog, requests, LoadServers(args));
+        var servers = LoadServers(args);
+        var selection = PackSelection.Resolve(catalog, requests, servers);
 
         foreach (var warning in selection.Warnings)
         {
@@ -57,6 +62,7 @@ internal sealed class InitCommand : ICliCommand
         if (output == "-")
         {
             Console.Write(policy);
+            await DescribeUnmatchedAsync();
             return 0;
         }
 
@@ -66,6 +72,7 @@ internal sealed class InitCommand : ICliCommand
             if (existing.ReplaceLineEndings("\n") == policy)
             {
                 await Console.Error.WriteLineAsync($"{output} is already up to date.");
+                await DescribeUnmatchedAsync();
                 return 0;
             }
 
@@ -80,8 +87,19 @@ internal sealed class InitCommand : ICliCommand
         }
 
         WriteAtomically(output, policy);
+        await DescribeUnmatchedAsync();
         await Console.Error.WriteLineAsync($"Wrote {output}. Check it with: mcp-guardrails validate --policy {output}");
         return 0;
+
+        // Said only once the generated policy is the one the user has: after a
+        // refused overwrite the old file stays in force, and "denied" would be false.
+        async Task DescribeUnmatchedAsync()
+        {
+            foreach (var message in PolicyComposer.DescribeUnmatched(selection.Unassigned, servers.Count))
+            {
+                await Console.Error.WriteLineAsync(message);
+            }
+        }
     }
 
     /// <summary>The servers init matches packs against.</summary>
