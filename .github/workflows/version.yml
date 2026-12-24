@@ -1,0 +1,69 @@
+name: Version
+
+# Every merge to main gets a version once CI has passed on it: this tags the
+# commit and starts release.yml, which builds it and drafts the release.
+# The rules are in scripts/next_version.py.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # By hand: to force a major or minor, or to catch up after a CI run that failed
+  # for reasons of its own and was re-run.
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Part of the version to raise
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+# Two merges must not compute the same number. A run that is superseded while
+# queued loses nothing: the next one counts every commit since the last tag.
+concurrency:
+  group: version
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: tag
+    # Only a green CI run for a push to main; a pull request from a fork branch
+    # that happens to be called main must not be able to create a tag.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag
+      actions: write # start release.yml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # The commit CI passed, which may no longer be the head of main.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A tag created with GITHUB_TOKEN does not trigger `on: push: tags`, so
+      # release.yml is dispatched explicitly, on the tag it is to build.
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          version=$(python3 scripts/next_version.py --bump "$BUMP" "$sha")
+          if [ -z "$version" ]; then
+            echo "Nothing new since the last tag." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$version" -f sha="$sha"
+          gh workflow run release.yml --ref "v$version"
+          echo "Tagged v$version and started the release build." >> "$GITHUB_STEP_SUMMARY"

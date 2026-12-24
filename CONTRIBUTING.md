@@ -130,3 +130,24 @@ claims to provide:
 
 Please do not open a public issue for a vulnerability in this tool. See
 [SECURITY.md](SECURITY.md).
+
+## Versions and releases
+
+Versions are not edited by hand. After CI passes on a merge to `main`,
+[`version.yml`](.github/workflows/version.yml) tags the commit and starts
+[`release.yml`](.github/workflows/release.yml). The commit messages since the
+last tag decide the number:
+
+| Commits contain | Raises | While the major version is 0 |
+|---|---|---|
+| `type!:` or a `BREAKING CHANGE:` footer | major | minor |
+| `feat:` | minor | minor |
+| anything else | patch | patch |
+
+The release is created as a **draft**: publishing it is a person's decision. To
+go to 1.0.0, or to catch up after a failed run, start the **Version** workflow by
+hand and choose the part to raise.
+
+A local build still reports the version in `McpGuardrails.Cli.csproj`; only
+release builds take their version from the tag.
+
