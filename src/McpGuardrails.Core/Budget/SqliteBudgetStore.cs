@@ -164,8 +164,12 @@ public sealed class SqliteBudgetStore : IBudgetStore, IDisposable
     /// InvariantCulture so the key is the same on every machine: a culture with
     /// a non-Gregorian calendar would otherwise write a different "today".
     /// </remarks>
-    private string CurrentPeriod() =>
-        "daily:" + _clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private string CurrentPeriod() => PeriodKey(_clock.GetUtcNow());
+
+    /// <summary>The row key for the UTC day containing <paramref name="now"/>.</summary>
+    /// <remarks>Shared with the dashboard, which reads the same rows and must name the same day.</remarks>
+    internal static string PeriodKey(DateTimeOffset now) =>
+        "daily:" + now.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     private (long Calls, long Cost) Read()
     {

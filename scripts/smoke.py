@@ -16,19 +16,23 @@ Usage:
     python3 scripts/smoke.py [path-to-binary]
 """
 
+import base64
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1432,7 +1436,13 @@ def main() -> int:
     print("\n--- scan command ---")
     failures += run_scan_command_phase()
 
-    # Phase 16: OAuth access tokens over HTTP, from a fixture authorization
+    # Phase 16: the local dashboard - page, token, audit view without secrets,
+    # the loopback host check, and an approval asked and answered through it.
+    print("\n--- local dashboard ---")
+    failures += run_ui_phase()
+    failures += run_dispatch_check()
+
+    # Phase 17: OAuth access tokens over HTTP, from a fixture authorization
     # server - discovery, the 401 challenge, scopes, principals in policy,
     # budgets and the audit log, and the startup refusals.
     print("\n--- oauth ---")
@@ -1440,7 +1450,7 @@ def main() -> int:
     failures += oauth_failures
     http_stderr += oauth_stderr
 
-    # Phase 17: OAuth to a remote upstream - auth login through a fixture
+    # Phase 18: OAuth to a remote upstream - auth login through a fixture
     # authorization server, the stored tokens used and refreshed when serving,
     # a revoked login turned into a refusal, and auth logout.
     print("\n--- oauth upstream ---")
@@ -1448,7 +1458,7 @@ def main() -> int:
     failures += upstream_failures
     http_stderr += upstream_stderr
 
-    # Phase 18: a server inside a container - no host files beyond its mounts,
+    # Phase 19: a server inside a container - no host files beyond its mounts,
     # no network, a read-only root, a non-root user, and secrets passed by name.
     print("\n--- container isolation ---")
     isolation_failures, isolation_stderr = run_isolation_phase()
@@ -3361,6 +3371,343 @@ def run_scan_command_phase() -> int:
 
 OAUTH_DIR = f"{SANDBOX}/oauth"
 OAUTH_AUDIENCE = "api://smoke-guardrails"
+
+
+UI_DIR = f"{SANDBOX}/ui"
+
+
+def ui_request(
+    base: str,
+    path: str,
+    *,
+    token: str | None = None,
+    method: str = "GET",
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    host: str | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """One request to the dashboard; the Host header can be overridden."""
+    parsed = urllib.parse.urlparse(base)
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=30)
+    sent = dict(headers or {})
+    if token is not None:
+        sent["X-Guardrails-Token"] = token
+    if host is not None:
+        sent["Host"] = host
+    try:
+        connection.request(method, path, body=body, headers=sent)
+        response = connection.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+    finally:
+        connection.close()
+
+
+def ui_signature(secret: bytes, label: bytes, data: bytes) -> str:
+    """The dashboard's proof that it holds the secret."""
+    return "sha256=" + hmac.new(secret, label + data, hashlib.sha256).hexdigest()
+
+
+def run_page_test(script: bytes) -> int:
+    """Runs the served page script against a stand-in browser."""
+    path = f"{UI_DIR}/app.js"
+    with open(path, "wb") as handle:
+        handle.write(script)
+    harness = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page_test.js")
+    result = subprocess.run(
+        ["node", harness, path],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    print(result.stdout, end="")
+    check = Checker()
+    check.expect(
+        result.returncode == 0,
+        f"ui: the page script behaves ({result.stderr.strip()})",
+    )
+    return check.failures
+
+
+def run_dispatch_check() -> int:
+    """A flag's value that spells a command name is still only a value."""
+    check = Checker()
+    directory = f"{SANDBOX}/dispatch"
+    os.makedirs(directory, exist_ok=True)
+    # No file of that name: the proxy has to say so, not start a dashboard.
+    result = subprocess.run(
+        [os.path.abspath(BIN), "--servers", "ui"],
+        cwd=directory,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "GUARDRAILS_UI_FILE": f"{directory}/ui.json"},
+    )
+    check.expect(
+        result.returncode != 0 and "Dashboard:" not in result.stdout,
+        "ui: '--servers ui' names a file and does not start the dashboard",
+    )
+    return check.failures
+
+
+def run_ui_phase() -> int:
+    """`ui` serves the page, hides what calls carried and brokers an approval."""
+    os.makedirs(UI_DIR, exist_ok=True)
+    audit = f"{UI_DIR}/audit.jsonl"
+    rendezvous = f"{UI_DIR}/ui.json"
+    if os.path.exists(rendezvous):
+        os.remove(rendezvous)
+
+    # A tool named like markup, and a call whose arguments and error text hold
+    # things the dashboard must never repeat.
+    hostile_tool = "<img src=x onerror=alert(1)>"
+    record = {
+        "ts": "2026-10-04T10:00:00+00:00",
+        "event": "tool_call",
+        "tool": hostile_tool,
+        "decision": "allow",
+        "arguments": {"api_key": "planted-argument-value"},
+        "error": "planted-error-detail",
+        "scanner_hits": ["instruction-override"],
+        "scanner_action": "annotated",
+        "duration_ms": 1.0,
+        "is_error": False,
+    }
+    with open(audit, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+    # Kestrel configuration that would add a listener on every interface, if the
+    # dashboard read any.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        public_port = probe.getsockname()[1]
+
+    env = {
+        **os.environ,
+        "Kestrel__Endpoints__Public__Url": f"http://0.0.0.0:{public_port}",
+        "GUARDRAILS_AUDIT": audit,
+        "GUARDRAILS_UI_FILE": rendezvous,
+        "GUARDRAILS_BUDGET_DB": f"{UI_DIR}/budgets.db",
+        "GUARDRAILS_POLICY": f"{UI_DIR}/no-such-policy.yaml",
+    }
+    check = Checker()
+
+    process = subprocess.Popen(
+        [BIN, "ui"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert process.stdout is not None
+        match = re.match(
+            r"Dashboard: (http://127\.0\.0\.1:\d+/)#token=([0-9a-f]+)",
+            process.stdout.readline(),
+        )
+        check.expect(match is not None, "ui: prints the address and token to open")
+        if match is None:
+            return check.failures + 1
+        base, token = match.group(1), match.group(2)
+
+        status, headers, page = ui_request(base, "/")
+        check.expect(
+            status == 200 and b"mcp-guardrails" in page,
+            "ui: serves the page without a token",
+        )
+        check.expect(
+            "default-src 'none'" in headers.get("Content-Security-Policy", ""),
+            "ui: the page carries a strict content security policy",
+        )
+
+        with socket.socket() as probe:
+            check.expect(
+                probe.connect_ex(("127.0.0.1", public_port)) != 0,
+                "ui: Kestrel configuration cannot add another listener",
+            )
+
+        status, _, script = ui_request(base, "/app.js")
+        check.failures += run_page_test(script)
+
+        status, _, _ = ui_request(base, "/api/state")
+        check.expect(status == 401, f"ui: the state needs the token (got {status})")
+
+        status, _, _ = ui_request(base, "/", host="evil.example")
+        check.expect(status == 421, f"ui: a foreign Host is refused (got {status})")
+
+        status, _, raw = ui_request(base, "/api/state", token=token)
+        state = json.loads(raw) if status == 200 else {}
+        rows = state.get("audit", {}).get("rows", [])
+        check.expect(
+            [row.get("tool") for row in rows] == [hostile_tool],
+            "ui: the audit log is shown, the tool name verbatim as data",
+        )
+        check.expect(
+            "planted-argument-value" not in raw.decode("utf-8")
+            and "planted-error-detail" not in raw.decode("utf-8"),
+            "ui: arguments and error text never reach the audit view",
+        )
+        check.expect(
+            [(f["kind"], f["name"]) for f in state.get("findings", [])]
+            == [("result", "instruction-override")],
+            "ui: the scanner finding is counted",
+        )
+        check.expect(
+            state.get("budget", {}).get("available") is True,
+            "ui: the budget panel works before anything is charged",
+        )
+
+        try:
+            with open(rendezvous, encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            found = {}
+        check.expect(
+            found.get("url") == base and len(found.get("secret", "")) >= 24,
+            "ui: writes the rendezvous file proxies read",
+        )
+        if os.name != "nt":
+            mode = os.stat(rendezvous).st_mode & 0o777
+            check.expect(
+                mode == 0o600,
+                f"ui: the rendezvous file is owner-only (got {mode:o})",
+            )
+
+        # An approval question, signed as a proxy signs it, answered as a person
+        # would in the page.
+        secret = base64.b64decode(found.get("secret", ""))
+        question = json.dumps(
+            {
+                "version": 1,
+                "request_id": "smoke-1",
+                "tool": "fs__delete_file",
+                "rule": "approve-deletes",
+                "question": "Delete it?",
+                "sent_at": "2026-10-04T10:00:00+00:00",
+            }
+        ).encode("utf-8")
+        signature = "sha256=" + hmac.new(secret, question, hashlib.sha256).hexdigest()
+
+        status, _, _ = ui_request(
+            base,
+            "/api/approvals",
+            method="POST",
+            body=question,
+            headers={"X-Guardrails-Signature": "sha256=" + "0" * 64},
+        )
+        check.expect(
+            status == 401,
+            f"ui: a question with a bad signature is refused (got {status})",
+        )
+
+        nonce = "0123456789abcdef" * 2
+        status, headers, _ = ui_request(
+            base, "/api/hello", headers={"X-Guardrails-Nonce": nonce}
+        )
+        expected = ui_signature(secret, b"mcp-guardrails/ui-hello/v1\n", nonce.encode())
+        check.expect(
+            status == 200 and headers.get("X-Guardrails-Signature") == expected,
+            "ui: the dashboard proves it holds the secret",
+        )
+
+        answer: dict = {}
+
+        def ask() -> None:
+            code, sent, reply = ui_request(
+                base,
+                "/api/approvals",
+                method="POST",
+                body=question,
+                headers={"X-Guardrails-Signature": signature},
+            )
+            answer["status"] = code
+            answer["body"] = json.loads(reply) if code == 200 else None
+            answer["signed"] = sent.get("X-Guardrails-Signature") == ui_signature(
+                secret,
+                b"mcp-guardrails/ui-answer/v1\n",
+                hashlib.sha256(question).digest() + reply,
+            )
+
+        asker = threading.Thread(target=ask)
+        asker.start()
+
+        waiting: list = []
+        deadline = time.time() + 20
+        while time.time() < deadline and not waiting:
+            _, _, raw = ui_request(base, "/api/state", token=token)
+            waiting = json.loads(raw).get("approvals", [])
+            if not waiting:
+                time.sleep(0.2)
+        check.expect(
+            [q.get("request_id") for q in waiting] == ["smoke-1"],
+            "ui: a signed question appears in the inbox",
+        )
+
+        status, _, _ = ui_request(
+            base,
+            "/api/decisions",
+            token=token,
+            method="POST",
+            body=json.dumps({"request_id": "smoke-1", "decision": "approve"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        asker.join(timeout=20)
+        check.expect(
+            status == 204,
+            f"ui: the person's answer is accepted (got {status})",
+        )
+        check.expect(
+            answer.get("status") == 200
+            and answer.get("body") == {"request_id": "smoke-1", "decision": "approve"},
+            "ui: the asking proxy receives the person's answer",
+        )
+        check.expect(answer.get("signed") is True, "ui: the answer is signed")
+
+        # A question still waiting when the dashboard is stopped is withdrawn at
+        # once, rather than holding the shutdown until its timeout. Windows has
+        # no signal that stops a process gracefully from here.
+        if os.name != "nt":
+            answer.clear()
+            asker = threading.Thread(target=ask)
+            asker.start()
+            waiting = []
+            deadline = time.time() + 20
+            while time.time() < deadline and not waiting:
+                _, _, raw = ui_request(base, "/api/state", token=token)
+                waiting = json.loads(raw).get("approvals", [])
+                time.sleep(0.1)
+            process.terminate()
+            # Well inside the host's 30 second shutdown timeout.
+            asker.join(timeout=10)
+            status = answer.get("status")
+            check.expect(
+                status == 408,
+                f"ui: stopping withdraws waiting questions (got {status})",
+            )
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        logged = process.stderr.read() if process.stderr is not None else ""
+        check.expect(
+            "exception" not in logged.lower(),
+            f"ui: answering logs no error ({logged.strip()[:300]})",
+        )
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+    if os.name != "nt":
+        check.expect(
+            not os.path.exists(rendezvous),
+            "ui: removes the rendezvous file when it stops",
+        )
+
+    return check.failures
 
 
 def oauth_policy(issuer: str) -> str:

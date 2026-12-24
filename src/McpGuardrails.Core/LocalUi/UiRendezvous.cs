@@ -13,6 +13,12 @@ public sealed record UiEndpoint(Uri Url, byte[] Secret)
     /// <summary>The path the proxy posts approval questions to.</summary>
     public const string ApprovalsPath = "/api/approvals";
 
+    /// <summary>The path a proxy sends its challenge to before it asks anything.</summary>
+    public const string HelloPath = "/api/hello";
+
+    /// <summary>The absolute address of the challenge API.</summary>
+    public Uri HelloUrl => new(Url, HelloPath);
+
     /// <summary>The absolute address of the approvals API.</summary>
     public Uri ApprovalsUrl => new(Url, ApprovalsPath);
 }
@@ -29,12 +35,11 @@ public sealed record UiEndpoint(Uri Url, byte[] Secret)
 /// UI can start, stop or restart while proxies keep running. No file, or one that
 /// does not parse, means no UI, and the call is refused.</para>
 ///
-/// <para>The secret is what stops a web page from answering approvals on the
-/// user's behalf: the approvals API accepts only requests signed with it, a
-/// browser script has no way to learn it, and the file is readable only by
-/// whoever the proxy runs as. Anyone who can already read the file can also edit
-/// the policy, so it protects against a different attacker than file
-/// permissions do.</para>
+/// <para>The secret works both ways. The dashboard's approvals API accepts only
+/// questions signed with it, and a proxy accepts only answers signed with it
+/// (see <see cref="UiSignature"/>), so a stale file naming a port that some
+/// other program now holds cannot approve anything. The file is readable only by
+/// whoever the proxy runs as (see <see cref="UiRendezvousFile"/>).</para>
 /// </remarks>
 public static class UiRendezvous
 {

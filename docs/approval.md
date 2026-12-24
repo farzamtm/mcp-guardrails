@@ -75,9 +75,9 @@ request from the server back to the client, and stateless HTTP has no channel to
 send it on — the SDK disables it outright. So under `--transport http` every
 `require_approval` call is refused immediately, with a message that says why;
 it never hangs until the deadline and it never falls through to `allow`. For
-rules that need a human, use `mode: webhook` (below), which does not go through
-the client, or stdio, until the Tasks/MRTR channel lands. `mode: local_ui` will
-be a second option once the local dashboard ships.
+rules that need a human, use `mode: webhook` (below) or `mode: local_ui`
+([the local dashboard](ui.md)), which do not go through the client, or stdio,
+until the Tasks/MRTR channel lands.
 
 ## Asking a webhook instead
 
@@ -177,16 +177,9 @@ See [`examples/webhook-approval.yaml`](../examples/webhook-approval.yaml), and
 
 ## Asking the local UI instead
 
-> **Not usable yet.** The proxy side of this mode is in place, but the local
-> dashboard that answers it - `mcp-guardrails ui` - has not shipped. Until it
-> does, nothing writes the rendezvous file described below, so every
-> `mode: local_ui` call is refused, the same way it would be with the UI
-> stopped. It is documented now so the contract is reviewable before the
-> dashboard is built on it.
-
 A webhook needs an endpoint you build and host. For an autonomous agent or a
-stateless-HTTP deployment on your own machine, `mcp-guardrails ui` will give you
-an approval inbox with nothing to stand up:
+stateless-HTTP deployment on your own machine, [`mcp-guardrails ui`](ui.md) gives
+you an approval inbox with nothing to stand up:
 
 ```yaml
 rules:
@@ -208,7 +201,10 @@ proxy, or stopped and restarted while it keeps running.
 **The wire protocol is the webhook's**, pointed at the UI instead of a
 configured endpoint: the same signed POST, the same `{"request_id",
 "decision"}` reply, the same redaction, correlation check and fail-closed
-rules. A missing or unparsable rendezvous file — or one naming anything other
+rules. On top of it the UI proves it holds the per-run secret, both before the
+question is sent and in its answer (see [ui.md](ui.md#why-it-is-safe-to-leave-open)),
+so an old file naming a port another program now holds approves nothing. A
+missing or unparsable rendezvous file — or one naming anything other
 than plain `http://` to a literal loopback address — means no UI, and the call
 is refused with a message telling the model to have the user run
 `mcp-guardrails ui` and try again. It is never a fallback to asking the

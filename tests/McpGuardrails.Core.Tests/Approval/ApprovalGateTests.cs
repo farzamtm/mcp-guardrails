@@ -342,4 +342,22 @@ public sealed class ApprovalGateTests
         await Assert.ThrowsAsync<ArgumentNullException>(async () =>
             await ApprovalGate.ApplyAsync(NeedsApproval(), _call, null!));
     }
+
+    private sealed class CancelledAnswer(CancellationTokenSource caller) : IApprovalChannel
+    {
+        public async ValueTask<ApprovalOutcome> RequestAsync(ApprovalRequest request, CancellationToken cancellationToken)
+        {
+            await caller.CancelAsync();
+            return ApprovalOutcome.Unavailable;
+        }
+    }
+
+    [Fact]
+    public async Task ACallerWhoCancels_IsCancelled_EvenIfTheChannelAnswers()
+    {
+        using var caller = new CancellationTokenSource();
+        var decision = new Decision(Verdict.RequireApproval, "needs approval", "r");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ApprovalGate.ApplyAsync(decision, _call, new CancelledAnswer(caller), caller.Token).AsTask());
+    }
 }
