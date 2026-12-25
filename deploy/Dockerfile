@@ -29,6 +29,7 @@ ENV GUARDRAILS_POLICY=/etc/guardrails/policy.yaml \
     GUARDRAILS_SERVERS=/etc/guardrails/servers.yaml \
     GUARDRAILS_AUDIT=/data/audit.jsonl \
     GUARDRAILS_BUDGET_DB=/data/budget.db \
+    GUARDRAILS_BUDGET_JOURNAL=delete \
     GUARDRAILS_PINS=/data/pins.json
 RUN mkdir /data && chown node:node /data
 

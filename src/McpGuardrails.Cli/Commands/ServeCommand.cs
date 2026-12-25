@@ -176,7 +176,14 @@ internal sealed class ServeCommand : ICliCommand
             // production.
             budget = BudgetGate.For(
                 startup.Budgets,
-                limits => dailyStore = new SqliteBudgetStore(budgetDbPath, limits));
+                limits => dailyStore = new SqliteBudgetStore(
+                    budgetDbPath,
+                    limits,
+                    journal: BudgetJournal.Parse(Environment.GetEnvironmentVariable("GUARDRAILS_BUDGET_JOURNAL"))));
+        }
+        catch (FormatException ex)
+        {
+            throw new CommandFailedException(1, $"GUARDRAILS_BUDGET_JOURNAL: {ex.Message}");
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {

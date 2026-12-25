@@ -99,6 +99,10 @@ budgets:
 
 - The file is `~/.mcp-guardrails/budgets.db`, overridable with
   `GUARDRAILS_BUDGET_DB`. It is only created when a `daily:` cap is configured.
+- **On a network share**, such as Azure Files or NFS, set
+  `GUARDRAILS_BUDGET_JOURNAL=delete`. The default, `wal`, needs a local disk.
+  Any other value is a startup error. A network filesystem's locking still has
+  to work, so try it before relying on the cap.
 - **One file is one budget.** Every proxy pointed at the same file draws from
   the same day, so four parallel sessions do not get four days' worth. Give an
   agent its own file to give it a separate budget.

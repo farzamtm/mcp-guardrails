@@ -260,6 +260,77 @@ public sealed class SqliteBudgetStoreTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => store.TryCharge(-1));
     }
 
+    // ---------------------------------------------------------- journal mode
+
+    [Theory]
+    [InlineData(null, BudgetJournalMode.Wal)]
+    [InlineData("", BudgetJournalMode.Wal)]
+    [InlineData("  ", BudgetJournalMode.Wal)]
+    [InlineData("wal", BudgetJournalMode.Wal)]
+    [InlineData("Delete", BudgetJournalMode.Delete)]
+    [InlineData(" delete ", BudgetJournalMode.Delete)]
+    public void AJournalModeSetting_IsRead(string? text, BudgetJournalMode expected)
+    {
+        Assert.Equal(expected, BudgetJournal.Parse(text));
+    }
+
+    [Theory]
+    [InlineData("memory")]
+    [InlineData("off")]
+    [InlineData("1")]
+    public void AnUnknownJournalMode_IsRefused(string text)
+    {
+        var error = Assert.Throws<FormatException>(() => BudgetJournal.Parse(text));
+
+        Assert.Contains("'wal' or 'delete'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(BudgetJournalMode.Wal, "wal")]
+    [InlineData(BudgetJournalMode.Delete, "delete")]
+    public void TheStore_UsesTheJournalModeAskedFor(BudgetJournalMode mode, string expected)
+    {
+        using var store = new SqliteBudgetStore(DbPath, clock: _clock, journal: mode);
+        store.TryCharge(1);
+
+        Assert.Equal(expected, JournalModeOnDisk());
+    }
+
+    [Fact]
+    public void AWalFile_CanBeSwitchedToDelete_AndKeepsItsSpend()
+    {
+        using (var first = Open())
+        {
+            first.TryCharge(3);
+        }
+
+        using var second = new SqliteBudgetStore(DbPath, clock: _clock, journal: BudgetJournalMode.Delete);
+
+        Assert.Equal(3, second.Cost);
+        Assert.Equal("delete", JournalModeOnDisk());
+    }
+
+    [Fact]
+    public void AModeThatCannotBeApplied_FailsAtStartup()
+    {
+        // Another proxy holding the file in WAL mode: carrying on would leave
+        // it in the mode the operator asked to get away from.
+        using var holder = Open();
+        holder.TryCharge(1);
+
+        Assert.Throws<SqliteException>(
+            () => new SqliteBudgetStore(DbPath, clock: _clock, journal: BudgetJournalMode.Delete));
+    }
+
+    private string JournalModeOnDisk()
+    {
+        using var connection = new SqliteConnection($"Data Source={DbPath};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode;";
+        return (string)command.ExecuteScalar()!;
+    }
+
     private sealed class FakeClock(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;

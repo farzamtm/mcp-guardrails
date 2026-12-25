@@ -69,8 +69,13 @@ public sealed class SqliteBudgetStore : IBudgetStore, IDisposable
     /// Where "now" comes from, so tests can cross midnight without waiting for
     /// it. Defaults to the system clock.
     /// </param>
+    /// <param name="journal">How the file is journalled; <c>Delete</c> for a network share.</param>
     /// <exception cref="SqliteException">The file cannot be opened or initialised.</exception>
-    public SqliteBudgetStore(string path, BudgetLimits? limits = null, TimeProvider? clock = null)
+    public SqliteBudgetStore(
+        string path,
+        BudgetLimits? limits = null,
+        TimeProvider? clock = null,
+        BudgetJournalMode journal = BudgetJournalMode.Wal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -99,12 +104,16 @@ public sealed class SqliteBudgetStore : IBudgetStore, IDisposable
         {
             _connection.Open();
 
-            // WAL lets readers proceed while another proxy holds the write lock.
+            // WAL, the default, lets readers proceed while another proxy holds the write lock.
             // busy_timeout makes a second proxy wait for that lock instead of
             // failing immediately: contention here is a few milliseconds per call.
+            // The timeout first, so changing the journal mode waits for it too.
             Execute(
-                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = " +
+                "PRAGMA busy_timeout = " +
                 BusyTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + ";");
+            Execute(journal == BudgetJournalMode.Delete
+                ? "PRAGMA journal_mode = DELETE;"
+                : "PRAGMA journal_mode = WAL;");
             Execute(_schema);
         }
         catch
