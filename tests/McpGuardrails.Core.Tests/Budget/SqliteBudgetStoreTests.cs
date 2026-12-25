@@ -260,67 +260,106 @@ public sealed class SqliteBudgetStoreTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => store.TryCharge(-1));
     }
 
-    // ---------------------------------------------------------- journal mode
+    // --------------------------------------------------------- network shares
 
     [Theory]
-    [InlineData(null, BudgetJournalMode.Wal)]
-    [InlineData("", BudgetJournalMode.Wal)]
-    [InlineData("  ", BudgetJournalMode.Wal)]
-    [InlineData("wal", BudgetJournalMode.Wal)]
-    [InlineData("Delete", BudgetJournalMode.Delete)]
-    [InlineData(" delete ", BudgetJournalMode.Delete)]
-    public void AJournalModeSetting_IsRead(string? text, BudgetJournalMode expected)
+    [InlineData(null, BudgetStorageKind.Local)]
+    [InlineData("", BudgetStorageKind.Local)]
+    [InlineData("  ", BudgetStorageKind.Local)]
+    [InlineData("local", BudgetStorageKind.Local)]
+    [InlineData("Network", BudgetStorageKind.Network)]
+    [InlineData(" network ", BudgetStorageKind.Network)]
+    public void AStorageSetting_IsRead(string? text, BudgetStorageKind expected)
     {
-        Assert.Equal(expected, BudgetJournal.Parse(text));
+        Assert.Equal(expected, BudgetStorage.Parse(text));
     }
 
     [Theory]
-    [InlineData("memory")]
-    [InlineData("off")]
+    [InlineData("nfs")]
+    [InlineData("delete")]
     [InlineData("1")]
-    public void AnUnknownJournalMode_IsRefused(string text)
+    public void AnUnknownStorage_IsRefused(string text)
     {
-        var error = Assert.Throws<FormatException>(() => BudgetJournal.Parse(text));
+        var error = Assert.Throws<FormatException>(() => BudgetStorage.Parse(text));
 
-        Assert.Contains("'wal' or 'delete'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("'local' or 'network'", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(BudgetJournalMode.Wal, "wal")]
-    [InlineData(BudgetJournalMode.Delete, "delete")]
-    public void TheStore_UsesTheJournalModeAskedFor(BudgetJournalMode mode, string expected)
+    [InlineData(BudgetStorageKind.Local, false, null)]
+    [InlineData(BudgetStorageKind.Local, true, null)]
+    [InlineData(BudgetStorageKind.Network, false, "unix-dotfile")]
+    [InlineData(BudgetStorageKind.Network, true, null)]
+    public void OnlyAShareOnUnix_NeedsAnotherFileLayer(BudgetStorageKind kind, bool windows, string? expected)
     {
-        using var store = new SqliteBudgetStore(DbPath, clock: _clock, journal: mode);
-        store.TryCharge(1);
+        Assert.Equal(expected, BudgetStorage.FileLayer(kind, windows));
+    }
+
+    [Theory]
+    [InlineData(BudgetStorageKind.Local, "wal")]
+    [InlineData(BudgetStorageKind.Network, "delete")]
+    public void TheJournal_FollowsTheStorage(BudgetStorageKind storage, string expected)
+    {
+        using (var store = new SqliteBudgetStore(DbPath, clock: _clock, storage: storage))
+        {
+            store.TryCharge(1);
+        }
 
         Assert.Equal(expected, JournalModeOnDisk());
     }
 
     [Fact]
-    public void AWalFile_CanBeSwitchedToDelete_AndKeepsItsSpend()
+    public void OnAShare_SpendSurvivesReopeningTheFile()
     {
-        using (var first = Open())
+        using (var first = OpenOnShare(maxCalls: 1))
         {
-            first.TryCharge(3);
+            Assert.True(first.TryCharge(3).Allowed);
         }
 
-        using var second = new SqliteBudgetStore(DbPath, clock: _clock, journal: BudgetJournalMode.Delete);
+        using var second = OpenOnShare(maxCalls: 1);
 
         Assert.Equal(3, second.Cost);
-        Assert.Equal("delete", JournalModeOnDisk());
+        Assert.False(second.TryCharge(1).Allowed);
     }
 
     [Fact]
-    public void AModeThatCannotBeApplied_FailsAtStartup()
+    public void OnAShare_ProxiesSideBySideCannotOvershootTheCap()
     {
-        // Another proxy holding the file in WAL mode: carrying on would leave
-        // it in the mode the operator asked to get away from.
-        using var holder = Open();
-        holder.TryCharge(1);
+        // What happens while a new version replaces a running one: both have
+        // the file open and both charge it.
+        using var a = OpenOnShare(maxCalls: 25);
+        using var b = OpenOnShare(maxCalls: 25);
+        var allowed = 0;
 
-        Assert.Throws<SqliteException>(
-            () => new SqliteBudgetStore(DbPath, clock: _clock, journal: BudgetJournalMode.Delete));
+        Parallel.For(0, 60, i =>
+        {
+            if ((i % 2 == 0 ? a : b).TryCharge(1).Allowed)
+            {
+                Interlocked.Increment(ref allowed);
+            }
+        });
+
+        Assert.Equal(25, allowed);
+        Assert.Equal(25, a.Calls);
     }
+
+    [Fact]
+    public void OnAShare_ALockLeftBehindByAKilledProxy_FailsAtStartup()
+    {
+        // Nothing can tell a dead owner's lock from a live one's, so the proxy
+        // refuses to start rather than charge without the lock.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(DbPath + ".lock");
+
+        Assert.Throws<SqliteException>(() => OpenOnShare(maxCalls: 1));
+    }
+
+    private SqliteBudgetStore OpenOnShare(long maxCalls) =>
+        new(DbPath, new BudgetLimits { MaxCalls = maxCalls }, _clock, BudgetStorageKind.Network);
 
     private string JournalModeOnDisk()
     {

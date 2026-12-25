@@ -3,7 +3,8 @@
 #   docker build -t mcp-guardrails .
 #   docker build -f deploy/Dockerfile -t mcp-guardrails-demo .
 #
-# The first command builds the proxy from the repository's Dockerfile.
+# The first command builds the proxy from the repository's Dockerfile. To use a
+# published proxy instead, name it by digest: --build-arg PROXY_IMAGE=<name>@sha256:<digest>
 ARG PROXY_IMAGE=mcp-guardrails
 FROM ${PROXY_IMAGE} AS proxy
 
@@ -27,13 +28,15 @@ COPY deploy/policy.yaml deploy/servers.yaml /etc/guardrails/
 
 ENV GUARDRAILS_POLICY=/etc/guardrails/policy.yaml \
     GUARDRAILS_SERVERS=/etc/guardrails/servers.yaml \
-    GUARDRAILS_AUDIT=/data/audit.jsonl \
     GUARDRAILS_BUDGET_DB=/data/budget.db \
-    GUARDRAILS_BUDGET_JOURNAL=delete \
+    GUARDRAILS_BUDGET_STORAGE=network \
     GUARDRAILS_PINS=/data/pins.json
 RUN mkdir /data && chown node:node /data
 
 USER 1000
 EXPOSE 8080
-ENTRYPOINT ["mcp-guardrails"]
+# An audit file per container, named after its host. While a new version replaces
+# a running one both are writing, and on one shared file they would overwrite
+# each other's lines.
+ENTRYPOINT ["sh", "-c", "GUARDRAILS_AUDIT=\"/data/audit/$(hostname).jsonl\" exec mcp-guardrails \"$@\"", "mcp-guardrails"]
 CMD ["--transport", "http", "--bind", "0.0.0.0", "--port", "8080"]

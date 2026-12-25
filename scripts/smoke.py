@@ -69,6 +69,7 @@ BUDGET_OVER = f"{SANDBOX}/smoke-budget-2.txt"
 DAILY_AUDIT = f"{SANDBOX}/audit-daily.jsonl"
 DAILY_FILE = f"{SANDBOX}/smoke-daily.yaml"
 DAILY_DB = f"{SANDBOX}/smoke-budgets.db"
+NETWORK_DB = f"{SANDBOX}/smoke-network-budgets.db"
 DAILY_PROBE = f"{SANDBOX}/smoke-daily-1.txt"
 DAILY_OVER = f"{SANDBOX}/smoke-daily-2.txt"
 APPROVAL_AUDIT = f"{SANDBOX}/audit-approval.jsonl"
@@ -1213,6 +1214,7 @@ def main() -> int:
         DAILY_DB,
         f"{DAILY_DB}-wal",
         f"{DAILY_DB}-shm",
+        NETWORK_DB,
         DAILY_PROBE,
         DAILY_OVER,
         APPROVAL_AUDIT,
@@ -1308,20 +1310,22 @@ def main() -> int:
     # Phase 3b: a daily budget outliving the process that spent it. Two runs,
     # one database file - an in-memory counter would let the second write in.
     print("\n--- daily budget across restarts ---")
-    daily_env = {
-        "GUARDRAILS_AUDIT": DAILY_AUDIT,
-        "GUARDRAILS_POLICY": DAILY_FILE,
-        "GUARDRAILS_BUDGET_DB": DAILY_DB,
-    }
     daily_stderr: list[str] = []
-    for checks in (DAILY_FIRST_CHECKS, DAILY_SECOND_CHECKS):
-        session_failures, session_stderr = run_session(checks, daily_env)
-        failures += session_failures
-        daily_stderr += session_stderr
+    for storage, database in (("local", DAILY_DB), ("network", NETWORK_DB)):
+        daily_env = {
+            "GUARDRAILS_AUDIT": DAILY_AUDIT,
+            "GUARDRAILS_POLICY": DAILY_FILE,
+            "GUARDRAILS_BUDGET_DB": database,
+            "GUARDRAILS_BUDGET_STORAGE": storage,
+        }
+        for checks in (DAILY_FIRST_CHECKS, DAILY_SECOND_CHECKS):
+            session_failures, session_stderr = run_session(checks, daily_env)
+            failures += session_failures
+            daily_stderr += session_stderr
 
-    persisted = os.path.exists(DAILY_DB)
-    print(f"{'PASS' if persisted else 'FAIL'}  the daily spend was written to disk")
-    failures += 0 if persisted else 1
+        failures += check_budget_file(database, storage)
+
+    failures += check_refuses_unknown_budget_storage()
 
     # Phase 4: a human in the loop. One session per answer, because the fake
     # human's answer is fixed for a session - and the last one is not there at
@@ -1974,6 +1978,56 @@ def check_http_audit_log() -> int:
     )
 
     return check.failures
+
+
+def check_budget_file(path: str, storage: str) -> int:
+    """The spend is on disk, journalled the way that kind of storage needs."""
+    wal_version = 2
+    expected = wal_version if storage == "local" else 1
+    try:
+        with open(path, "rb") as handle:
+            # Byte 18 of a SQLite file is its write version: 2 in WAL mode.
+            version = handle.read(19)[18]
+    except (OSError, IndexError) as exc:
+        print(f"FAIL  the daily spend was written to disk ({storage}): {exc}")
+        return 1
+
+    ok = version == expected
+    print(
+        f"{'PASS' if ok else 'FAIL'}  the daily spend was written to disk, "
+        f"journalled for {storage} storage (version {version})"
+    )
+    return 0 if ok else 1
+
+
+def check_refuses_unknown_budget_storage() -> int:
+    """A typo must stop the proxy, even while no daily cap is configured."""
+    proc = subprocess.run(
+        [BIN],
+        input="",
+        capture_output=True,
+        text=True,
+        # Generous: the refusal comes after the downstream servers are spawned.
+        timeout=120,
+        env={
+            **os.environ,
+            "GUARDRAILS_SANDBOX": SANDBOX,
+            "GUARDRAILS_AUDIT": DAILY_AUDIT,
+            "GUARDRAILS_POLICY": f"{SANDBOX}/no-such-policy.yaml",
+            "GUARDRAILS_BUDGET_STORAGE": "netwrok",
+        },
+        check=False,
+    )
+    ok = proc.returncode == 1 and "GUARDRAILS_BUDGET_STORAGE: 'netwrok'" in proc.stderr
+    print(
+        f"{'PASS' if ok else 'FAIL'}  "
+        "an unknown budget storage is a startup error (exit 1) naming the variable"
+    )
+    if not ok:
+        print(f"  exit={proc.returncode}")
+        print(proc.stderr[-700:])
+
+    return 0 if ok else 1
 
 
 def check_http_refuses_session_budget() -> int:

@@ -20,15 +20,9 @@ against a real directory.
 
 ## Policy block
 
-```yaml
-access:
-  oauth:
-    issuer: https://login.microsoftonline.com/<tenant id>/v2.0
-    audience: <api client id>            # the GUID: v2.0 tokens carry it as 'aud'
-    required_scopes: [mcp.tools]
-    principal_claim: preferred_username  # names the reviewer in the audit log
-    resource: https://<app host name>/mcp
-```
+The `access.oauth` block of [`policy.yaml`](policy.yaml). The deployment fills in
+the tenant ID, the API's client ID (v2.0 tokens carry the GUID as `aud`) and the
+app's host name.
 
 ## Inviting and signing in
 
@@ -48,4 +42,7 @@ Their MCP client then sends `Authorization: Bearer $DEMO_TOKEN` to
 
 - The directory may block the device code flow with a Conditional Access policy.
 - The access token carries `preferred_username` for a guest. If it does not, the
-  proxy refuses the token; use `oid` as `principal_claim` instead.
+  proxy refuses the token. In that case add the optional claim `email` to the
+  access token of the API registration (Token configuration) and use it as
+  `principal_claim`. `oid` also works, but the audit log then shows an ID
+  instead of a name.

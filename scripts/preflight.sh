@@ -78,7 +78,7 @@ step "lint python (ruff)"
 ruff_cmd check scripts
 ruff_cmd format --check scripts
 
-step "test the version rules"
+step "test the python scripts"
 require python3 "install Python 3"
 python3 -B -m unittest discover -s scripts -p "test_*.py"
 
@@ -104,8 +104,8 @@ for policy in examples/*.yaml; do
 done
 
 # The packs ship inside the binary, so each must behave the way its test file
-# says, not just parse.
-step "test policy packs"
-"$BIN" policy test packs/*.test.yaml
+# says, not just parse. So must the policy of the hosted demo.
+step "test policy packs and the demo policy"
+"$BIN" policy test packs/*.test.yaml deploy/policy.test.yaml
 
 bold $'\nPreflight passed in '"$((SECONDS - START))"$'s - CI should agree.'

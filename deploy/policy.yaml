@@ -9,6 +9,8 @@ access:
     principal_claim: preferred_username
     resource: https://app-host.invalid/mcp
 
+# 'principal' is counted in memory, so it starts again whenever the app has been
+# asleep. 'daily' is stored, shared by all callers, and is the limit that holds.
 budgets:
   principal: { max_calls: 100 }
   daily: { max_calls: 500 }

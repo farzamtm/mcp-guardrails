@@ -21,6 +21,8 @@ from collections.abc import Callable
 
 AUTHORITY = "https://login.microsoftonline.com"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+# What the device flow says to use when the server names no interval.
+DEFAULT_INTERVAL_SECONDS = 5
 SLOW_DOWN_SECONDS = 5
 TIMEOUT_SECONDS = 30
 
@@ -37,12 +39,20 @@ def post_form(url: str, form: dict[str, str]) -> dict:
     try:
         try:
             with urllib.request.urlopen(url, data, TIMEOUT_SECONDS) as response:
-                return json.load(response)
+                body = response.read()
         except urllib.error.HTTPError as refused:
             # OAuth says why in the body of a 400, "not signed in yet" included.
-            return json.load(refused)
-    except (OSError, ValueError) as broken:
+            body = refused.read()
+    except OSError as broken:
         raise SignInError(f"could not reach {url}: {broken}") from broken
+
+    try:
+        answer = json.loads(body)
+    except ValueError as broken:
+        raise SignInError(f"{url} did not answer with JSON: {broken}") from broken
+    if not isinstance(answer, dict):
+        raise SignInError(f"{url} answered with JSON that is not an object")
+    return answer
 
 
 def reason(answer: dict) -> str:
@@ -68,9 +78,12 @@ def sign_in(
     )
     if "device_code" not in device:
         raise SignInError(reason(device))
+    for field in ("message", "expires_in"):
+        if field not in device:
+            raise SignInError(f"the answer with the code has no '{field}'")
 
     show(device["message"])
-    interval = device["interval"]
+    interval = device.get("interval", DEFAULT_INTERVAL_SECONDS)
     deadline = clock() + device["expires_in"]
     form = {
         "grant_type": DEVICE_GRANT,

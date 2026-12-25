@@ -65,8 +65,9 @@ jobs:
           ruff check scripts
           ruff format --check scripts
 
-      # The rules that pick a release number; see .github/workflows/version.yml.
-      - name: Test the version rules
+      # The rules that pick a release number (see .github/workflows/version.yml)
+      # and the hosted demo's sign-in.
+      - name: Test the Python scripts
         run: python3 -B -m unittest discover -s scripts -p "test_*.py"
 
       - name: Lint shell
@@ -210,7 +211,7 @@ jobs:
 
       # The packs ship inside the binary and users build their policy from
       # them, so parsing is not enough: each must decide every case in its test
-      # file the way the file says.
-      - name: Test the policy packs
+      # file the way the file says. So must the policy of the hosted demo.
+      - name: Test the policy packs and the demo policy
         run: |
-          src/McpGuardrails.Cli/bin/Release/net10.0/McpGuardrails.Cli policy test packs/*.test.yaml
+          src/McpGuardrails.Cli/bin/Release/net10.0/McpGuardrails.Cli policy test packs/*.test.yaml deploy/policy.test.yaml
