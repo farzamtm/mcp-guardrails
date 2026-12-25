@@ -1,0 +1,34 @@
+policy: policy.yaml
+tools:
+  fs__read_text_file: { readOnlyHint: true }
+  fs__list_directory: { readOnlyHint: true }
+  fs__write_file: { readOnlyHint: false, destructiveHint: true }
+  fs__edit_file: { readOnlyHint: false, destructiveHint: true }
+  fs__move_file: { readOnlyHint: false, destructiveHint: true }
+  fs__shred_file: {}
+cases:
+  - call: fs__read_text_file
+    args: { path: /srv/demo/welcome.md }
+    principal: reviewer@example.com
+    expect: allow
+    rule: reads
+  - call: fs__list_directory
+    args: { path: /srv/demo }
+    principal: reviewer@example.com
+    expect: allow
+  - call: fs__write_file
+    args: { path: /srv/demo/welcome.md, content: x }
+    principal: reviewer@example.com
+    expect: deny
+    rule: nothing-else
+  - call: fs__edit_file
+    principal: reviewer@example.com
+    expect: deny
+  - call: fs__move_file
+    principal: reviewer@example.com
+    expect: deny
+  - name: a tool with no hints is refused
+    call: fs__shred_file
+    principal: reviewer@example.com
+    expect: deny
+    rule: nothing-else
