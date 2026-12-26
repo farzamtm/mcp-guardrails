@@ -8,8 +8,8 @@
 ARG PROXY_IMAGE=mcp-guardrails
 FROM ${PROXY_IMAGE} AS proxy
 
-# node:22-bookworm-slim, pinned by digest like the base images of ../Dockerfile.
-FROM node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+# node:24-bookworm-slim, pinned by digest like the base images of ../Dockerfile.
+FROM node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # The slim image has neither. Without them the proxy cannot make the HTTPS
 # request that fetches the sign-in keys.
@@ -33,10 +33,9 @@ ENV GUARDRAILS_POLICY=/etc/guardrails/policy.yaml \
     GUARDRAILS_PINS=/data/pins.json
 RUN mkdir /data && chown node:node /data
 
+COPY --chmod=755 scripts/demo-entrypoint.sh /usr/local/bin/demo-entrypoint
+
 USER 1000
 EXPOSE 8080
-# An audit file per container, named after its host. While a new version replaces
-# a running one both are writing, and on one shared file they would overwrite
-# each other's lines.
-ENTRYPOINT ["sh", "-c", "GUARDRAILS_AUDIT=\"/data/audit/$(hostname).jsonl\" exec mcp-guardrails \"$@\"", "mcp-guardrails"]
+ENTRYPOINT ["demo-entrypoint"]
 CMD ["--transport", "http", "--bind", "0.0.0.0", "--port", "8080"]

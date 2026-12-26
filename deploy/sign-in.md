@@ -18,6 +18,11 @@ against a real directory.
 2. API permissions: add `mcp.tools` from the API registration and grant admin
    consent, so a guest is not asked to.
 
+**Only invited reviewers.** Single tenant is not invite-only: any member or
+guest of the directory could get a token. Under Enterprise applications, open
+**both** apps, set **Assignment required?** to **Yes** in Properties, and add
+each reviewer under Users and groups.
+
 ## Policy block
 
 The `access.oauth` block of [`policy.yaml`](policy.yaml). The deployment fills in
@@ -26,7 +31,8 @@ app's host name.
 
 ## Inviting and signing in
 
-Invite the reviewer's email address as a guest in the directory, then send them
+Invite the reviewer's email address as a guest in the directory, assign them to
+both enterprise applications, then send them
 [`scripts/demo_signin.py`](../scripts/demo_signin.py) and the three IDs:
 
 ```bash
@@ -41,6 +47,7 @@ Their MCP client then sends `Authorization: Bearer $DEMO_TOKEN` to
 ## To check on the first real run
 
 - The directory may block the device code flow with a Conditional Access policy.
+- A directory member who is not assigned gets no token.
 - The access token carries `preferred_username` for a guest. If it does not, the
   proxy refuses the token. In that case add the optional claim `email` to the
   access token of the API registration (Token configuration) and use it as

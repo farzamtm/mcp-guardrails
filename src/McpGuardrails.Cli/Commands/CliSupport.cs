@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Budget;
 using McpGuardrails.Core.Hosting;
 using McpGuardrails.Core.Text;
 using McpGuardrails.Core.Upstream;
@@ -29,6 +30,21 @@ internal static class CliPaths
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".mcp-guardrails",
             fileName);
+
+    /// <summary>What the budget database is on, for every command that opens it.</summary>
+    /// <exception cref="CommandFailedException">The setting names no known kind.</exception>
+    public static BudgetStorageKind BudgetStorageSetting()
+    {
+        const string variable = "GUARDRAILS_BUDGET_STORAGE";
+        try
+        {
+            return BudgetStorage.Parse(Environment.GetEnvironmentVariable(variable));
+        }
+        catch (FormatException ex)
+        {
+            throw new CommandFailedException(1, $"{variable}: {ex.Message}");
+        }
+    }
 }
 
 /// <summary>Logging set up the same way for every command.</summary>

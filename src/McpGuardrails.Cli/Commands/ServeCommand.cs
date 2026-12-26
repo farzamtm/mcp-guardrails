@@ -166,15 +166,7 @@ internal sealed class ServeCommand : ICliCommand
 
         // Read even when no daily cap is configured, so a typo is reported now and
         // not on the day someone adds one.
-        BudgetStorageKind budgetStorage;
-        try
-        {
-            budgetStorage = BudgetStorage.Parse(Environment.GetEnvironmentVariable("GUARDRAILS_BUDGET_STORAGE"));
-        }
-        catch (FormatException ex)
-        {
-            throw new CommandFailedException(1, $"GUARDRAILS_BUDGET_STORAGE: {ex.Message}");
-        }
+        var budgetStorage = CliPaths.BudgetStorageSetting();
 
         // Captured so it can be disposed on exit; null when no daily cap is configured.
         SqliteBudgetStore? dailyStore = null;

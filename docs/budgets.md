@@ -105,6 +105,9 @@ budgets:
   and two proxies could lose each other's charges. Any other value is a startup
   error. Start with a new file: one made with `local` cannot be opened this way
   on Linux or macOS.
+- **Do not share one file between Windows and Linux or macOS proxies** on a
+  network share. They lock it in different ways, so neither sees the other's
+  lock.
 - On Linux and macOS the lock is then a directory beside the file, named after
   it with `.lock` added. A proxy killed in the middle of a charge can leave it
   behind, and every later charge or start fails closed. Stop the proxies and

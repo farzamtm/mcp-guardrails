@@ -2,6 +2,6 @@
   "name": "guardrails-demo-server",
   "private": true,
   "dependencies": {
-    "@modelcontextprotocol/server-filesystem": "2026.8.31"
+    "@modelcontextprotocol/server-filesystem": "2.5.0"
   }
 }
