@@ -1,0 +1,9 @@
+# The one downstream server of the hosted demo, installed in the image at the
+# version in package-lock.json, so nothing is downloaded at start.
+version: 1
+defaults:
+  env_isolation: true
+servers:
+  fs:
+    command: /opt/demo/node_modules/.bin/mcp-server-filesystem
+    args: ["/srv/demo"]

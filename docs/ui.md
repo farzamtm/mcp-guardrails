@@ -34,7 +34,8 @@ the [example](../examples/local-ui-approval.yaml).
 It reads the same files the proxy writes, found the same way:
 `GUARDRAILS_AUDIT` (`~/.mcp-guardrails/audit.jsonl`) and `GUARDRAILS_BUDGET_DB`
 (`~/.mcp-guardrails/budgets.db`). It opens the budget database read-only and
-never writes the audit log.
+never writes the audit log. If the proxies run with
+`GUARDRAILS_BUDGET_STORAGE=network`, start the dashboard with it too.
 
 ## What it shows, and what it deliberately does not
 

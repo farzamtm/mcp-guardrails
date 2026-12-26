@@ -1,0 +1,31 @@
+# Policy of the hosted demo: signed-in callers may read, nothing else.
+# TENANT_ID, API_CLIENT_ID and app-host.invalid are filled in by the deployment;
+# see sign-in.md.
+access:
+  oauth:
+    issuer: https://login.microsoftonline.com/TENANT_ID/v2.0
+    audience: API_CLIENT_ID
+    required_scopes: [mcp.tools]
+    principal_claim: preferred_username
+    resource: https://app-host.invalid/mcp
+
+# 'principal' is counted in memory, so it starts again whenever the app has been
+# asleep. 'daily' is stored, shared by all callers, and is the limit that holds.
+budgets:
+  principal: { max_calls: 100 }
+  daily: { max_calls: 500 }
+
+rules:
+  - name: reads
+    match:
+      server: fs
+      annotations: { readOnlyHint: true }
+    decision: allow
+
+  - name: nothing-else
+    match:
+      tool: "*"
+    decision: deny
+    message: >-
+      This demo is read-only. Show the user the change you would have made
+      instead of retrying.
