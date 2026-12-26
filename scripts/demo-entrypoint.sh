@@ -5,6 +5,7 @@ set -eu
 
 AUDIT_DIR="${DEMO_AUDIT_DIR:-/data/audit}"
 KEEP_DAYS=30
+IN_USE_MINUTES=$((24 * 60))
 # Of a 1 GiB share: this much from earlier runs, plus RUN_KIB for each of two
 # overlapping containers, leaves room for the budget database. A full share stops
 # every call, because neither the charge nor the audit record can be written.
@@ -15,14 +16,18 @@ mkdir -p "$AUDIT_DIR"
 
 # Refused calls are audited but not charged to a budget, so the budgets do not
 # bound this directory. Oldest first, until what is left fits.
+#
+# Never a log written to in the last day: it may belong to a proxy that is still
+# running, which would go on writing to a deleted file. If those alone take too
+# much space they stay, and a full share stops calls rather than losing records.
 find "$AUDIT_DIR" -name '*.jsonl' -mtime "+$KEEP_DAYS" -exec rm -f {} +
 while [ "$(du -sk "$AUDIT_DIR" | cut -f1)" -gt "$KEEP_KIB" ]; do
   # The names are written below, without spaces, so parsing ls is safe.
   # shellcheck disable=SC2012
-  oldest="$(ls -tr "$AUDIT_DIR" | head -n 1)"
+  oldest="$(find "$AUDIT_DIR" -name '*.jsonl' -mmin "+$IN_USE_MINUTES" -exec ls -tr {} + | head -n 1)"
   [ -n "$oldest" ] || break
   echo "demo-entrypoint: removing $oldest, the audit logs take too much space" >&2
-  rm -f "${AUDIT_DIR:?}/$oldest"
+  rm -f "$oldest"
 done
 
 # One run cannot fill the share either. Past this size writing fails, and the

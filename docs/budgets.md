@@ -111,7 +111,8 @@ budgets:
 - On Linux and macOS the lock is then a directory beside the file, named after
   it with `.lock` added. A proxy killed in the middle of a charge can leave it
   behind, and every later charge or start fails closed. Stop the proxies and
-  delete that directory.
+  delete that directory, but keep a `-journal` file beside it: the next start
+  uses it to undo the interrupted charge.
 - **One file is one budget.** Every proxy pointed at the same file draws from
   the same day, so four parallel sessions do not get four days' worth. Give an
   agent its own file to give it a separate budget.

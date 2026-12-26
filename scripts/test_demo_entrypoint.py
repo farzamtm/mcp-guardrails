@@ -67,14 +67,23 @@ class DemoEntrypointTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.audit.iterdir()], ["recent.jsonl"])
 
     def test_removes_the_oldest_logs_until_the_rest_fits(self):
-        for days in (3, 2, 1):
+        for days in (4, 3, 2):
             self.old_log(f"{days}.jsonl", days=days, kib=100)
 
         started = self.start(DEMO_AUDIT_KEEP_KIB="250")
 
         kept = sorted(p.name for p in self.audit.iterdir())
-        self.assertEqual(kept, ["1.jsonl", "2.jsonl"])
-        self.assertIn("removing 3.jsonl", started.stderr)
+        self.assertEqual(kept, ["2.jsonl", "3.jsonl"])
+        self.assertRegex(started.stderr, r"removing \S*/4\.jsonl")
+
+    def test_keeps_a_log_that_may_still_be_in_use(self):
+        self.old_log("live.jsonl", days=0.5, kib=300)
+        self.old_log("closed.jsonl", days=2, kib=100)
+
+        started = self.start(DEMO_AUDIT_KEEP_KIB="250")
+
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual([p.name for p in self.audit.iterdir()], ["live.jsonl"])
 
     def test_one_run_cannot_write_past_its_limit_and_is_not_killed(self):
         self.fake_proxy(

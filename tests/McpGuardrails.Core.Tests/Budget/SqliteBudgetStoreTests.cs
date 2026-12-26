@@ -358,6 +358,67 @@ public sealed class SqliteBudgetStoreTests : IDisposable
         Assert.Throws<SqliteException>(() => OpenOnShare(maxCalls: 1));
     }
 
+    [Theory]
+    [InlineData(BudgetStorageKind.Local)]
+    [InlineData(BudgetStorageKind.Network)]
+    public void AChargeInterruptedHalfWay_IsRolledBackOnTheNextStart(BudgetStorageKind storage)
+    {
+        // The files as a killed proxy leaves them: some changed pages already in
+        // the database, the originals in the journal beside it.
+        var crashed = Path.Combine(_directory, "crashed.db");
+        using (var store = new SqliteBudgetStore(DbPath, clock: _clock, storage: BudgetStorageKind.Network))
+        {
+            store.TryCharge(3);
+        }
+
+        // Without locks, which would stop the copies below.
+        var unlocked = OperatingSystem.IsWindows() ? "win32-none" : "unix-none";
+        using (var writer = new SqliteConnection($"Data Source={DbPath};Pooling=False;Vfs={unlocked}"))
+        {
+            writer.Open();
+            Run(writer, "CREATE TABLE filler (id INTEGER PRIMARY KEY, body BLOB);");
+            Run(writer, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO filler SELECT i, zeroblob(800) FROM n;");
+            Run(writer, "PRAGMA cache_size = 2;");
+            Run(writer, "BEGIN IMMEDIATE;");
+            Run(writer, "UPDATE budget_spend SET cost = 999;");
+            Run(writer, "UPDATE filler SET body = zeroblob(900);");
+            CopyOpenFile(DbPath, crashed);
+            CopyOpenFile(DbPath + "-journal", crashed + "-journal");
+            Run(writer, "ROLLBACK;");
+        }
+
+        Assert.Equal(999, CostIgnoringTheJournal(crashed));
+
+        using var next = new SqliteBudgetStore(crashed, clock: _clock, storage: storage);
+
+        Assert.Equal(3, next.Cost);
+        Assert.False(File.Exists(crashed + "-journal"));
+    }
+
+    private static long CostIgnoringTheJournal(string path)
+    {
+        // Proves the copy really is half-written; without that the test shows nothing.
+        using var connection = new SqliteConnection($"Data Source={new Uri(path).AbsoluteUri}?immutable=1;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT cost FROM budget_spend;";
+        return (long)command.ExecuteScalar()!;
+    }
+
+    private static void CopyOpenFile(string from, string to)
+    {
+        using var source = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var target = File.Create(to);
+        source.CopyTo(target);
+    }
+
+    private static void Run(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     private SqliteBudgetStore OpenOnShare(long maxCalls) =>
         new(DbPath, new BudgetLimits { MaxCalls = maxCalls }, _clock, BudgetStorageKind.Network);
 
