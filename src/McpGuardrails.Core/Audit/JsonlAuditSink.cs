@@ -281,11 +281,9 @@ public sealed class JsonlAuditSink : IAuditSink
 
         try
         {
-            // The drain loop handles its own failures, so this only throws when
-            // the disk has stalled. The writer is then left alone: the loop is
-            // still using it.
-            await _drainLoop.WaitAsync(_stallTimeout).ConfigureAwait(false);
-            await _writer.DisposeAsync().ConfigureAwait(false);
+            // Only the wait is limited. On a stalled disk the task itself goes on,
+            // and closes the file if the disk ever answers again.
+            await DrainAndCloseAsync().WaitAsync(_stallTimeout).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -293,6 +291,14 @@ public sealed class JsonlAuditSink : IAuditSink
             // way. Shutdown must not throw over that - but it must not hide it either.
             _logger.LogError(ex, "Audit log '{AuditLog}' could not be closed cleanly.", _name);
         }
+    }
+
+    // In this order: the drain loop uses the writer until it ends. It handles its
+    // own failures, so awaiting it cannot throw.
+    private async Task DrainAndCloseAsync()
+    {
+        await _drainLoop.ConfigureAwait(false);
+        await _writer.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>A record, and the caller waiting to hear that it was written.</summary>

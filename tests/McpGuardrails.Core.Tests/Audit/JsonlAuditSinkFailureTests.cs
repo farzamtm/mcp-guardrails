@@ -174,28 +174,46 @@ public sealed class JsonlAuditSinkFailureTests
         Assert.DoesNotContain("fs__tool_2", log);
     }
 
-    /// <summary>Otherwise a proxy with a stalled share could never shut down.</summary>
-    [Fact]
-    public async Task StalledDisk_DoesNotBlockShutdown()
+    /// <summary>
+    /// Otherwise a proxy with a stalled share could never shut down. Closing the
+    /// file flushes once more, so it can stall even when every record is written.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task StalledDisk_DoesNotBlockShutdown_AndTheFileIsClosedOnceItAnswers(int flushesBeforeTheStall)
     {
         var stream = new SteppedStream();
         var logger = new RecordingLogger();
         var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+        Task write;
 
         try
         {
-            var write = sink.WriteAsync(Record(0)).AsTask();
+            write = sink.WriteAsync(Record(0)).AsTask();
             await stream.Flushing.WaitAsync(_timeout);
+            stream.AllowFlushes(flushesBeforeTheStall);
 
             await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
-            await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
 
             var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
             Assert.IsType<TimeoutException>(closing.Exception);
+            Assert.False(stream.Closed.IsCompleted);
         }
         finally
         {
             stream.AllowFlushes(100);
+        }
+
+        await stream.Closed.WaitAsync(_timeout);
+
+        if (flushesBeforeTheStall > 0)
+        {
+            await write.WaitAsync(_timeout);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
         }
     }
 }
@@ -248,11 +266,26 @@ internal sealed class GatedFailingStream : FailingStreamBase
 internal sealed class SteppedStream : MemoryStream
 {
     private readonly SemaphoreSlim _allowed = new(0);
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _flushing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task Flushing => _flushing.Task;
 
-    public void AllowFlushes(int count) => _allowed.Release(count);
+    public Task Closed => _closed.Task;
+
+    public void AllowFlushes(int count)
+    {
+        if (count > 0)
+        {
+            _allowed.Release(count);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        _closed.TrySetResult();
+    }
 
     public override async Task FlushAsync(CancellationToken cancellationToken)
     {
