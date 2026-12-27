@@ -51,6 +51,10 @@ public sealed class JsonlAuditSink : IAuditSink
     private readonly Channel<PendingRecord> _channel;
     private readonly StreamWriter _writer;
     private readonly Task _drainLoop;
+
+    // Started by the first DisposeAsync and shared by later ones: the writer
+    // must not be closed twice at the same time.
+    private readonly Lazy<Task> _close;
     private readonly ILogger _logger;
     private readonly string _name;
     private readonly TimeSpan _stallTimeout;
@@ -99,6 +103,10 @@ public sealed class JsonlAuditSink : IAuditSink
         };
 
         _drainLoop = Task.Run(DrainAsync);
+
+        // On a thread of its own, because closing a file handle blocks: called
+        // directly, it could hold the thread that is shutting down.
+        _close = new Lazy<Task>(() => Task.Run(DrainAndCloseAsync));
     }
 
     // Validates before touching the file system, so a bad capacity fails as an
@@ -282,10 +290,8 @@ public sealed class JsonlAuditSink : IAuditSink
         try
         {
             // Only the wait is limited. On a stalled disk the task itself goes on,
-            // and closes the file if the disk ever answers again. It needs a thread
-            // of its own, because closing a file handle blocks: called directly,
-            // it could hold this thread before the limit applies.
-            await Task.Run(DrainAndCloseAsync).WaitAsync(_stallTimeout).ConfigureAwait(false);
+            // and closes the file if the disk ever answers again.
+            await _close.Value.WaitAsync(_stallTimeout).ConfigureAwait(false);
         }
         catch (TimeoutException ex)
         {

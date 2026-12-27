@@ -274,6 +274,33 @@ public sealed class JsonlAuditSinkFailureTests
             SpinWait.SpinUntil(() => logger.HasError<IOException>(), _timeout),
             "The failed close was not reported.");
     }
+
+    /// <summary>
+    /// The first close is still using the file after shutdown stopped waiting.
+    /// A second one beside it would close the file in the middle of a flush.
+    /// </summary>
+    [Fact]
+    public async Task DisposingAgainDuringAStall_WaitsForTheSameClose()
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+
+            Assert.False(stream.Closed.IsCompleted);
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
+
+        await stream.Closed.WaitAsync(_timeout);
+        Assert.False(logger.HasError<InvalidOperationException>());
+    }
 }
 
 /// <summary>Captures log entries so a test can assert the failure was reported.</summary>
