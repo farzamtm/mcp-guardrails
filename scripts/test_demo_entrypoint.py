@@ -41,6 +41,8 @@ class DemoEntrypointTests(unittest.TestCase):
             env={
                 "PATH": f"{self.bin}:{os.environ['PATH']}",
                 "DEMO_AUDIT_DIR": str(self.audit),
+                # Also how long the script's background loop outlives the proxy.
+                "DEMO_AUDIT_TOUCH_SECONDS": "1",
                 **env,
             },
             capture_output=True,
@@ -84,6 +86,17 @@ class DemoEntrypointTests(unittest.TestCase):
 
         self.assertEqual(started.returncode, 0, started.stderr)
         self.assertEqual([p.name for p in self.audit.iterdir()], ["live.jsonl"])
+
+    def test_a_running_proxy_that_logs_nothing_keeps_its_log_recent(self):
+        self.fake_proxy(
+            '#!/bin/sh\ntouch -t 202001010000 "$GUARDRAILS_AUDIT"\nsleep 3\n'
+        )
+
+        started = self.start()
+
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (log,) = self.audit.iterdir()
+        self.assertLess(time.time() - log.stat().st_mtime, 60)
 
     def test_one_run_cannot_write_past_its_limit_and_is_not_killed(self):
         self.fake_proxy(

@@ -1597,7 +1597,8 @@ def run_session(
     # Drain stderr on a background thread so a chatty server can't fill the pipe
     # buffer and deadlock us.
     stderr_lines: list[str] = []
-    threading.Thread(target=lambda: stderr_lines.extend(stderr), daemon=True).start()
+    drain = threading.Thread(target=lambda: stderr_lines.extend(stderr), daemon=True)
+    drain.start()
 
     failures = 0
 
@@ -1633,6 +1634,9 @@ def run_session(
             line = stdout.readline()
             if not line:
                 print(f"FAIL  {label}: stdout closed early")
+                # The proxy is gone; its last words say why.
+                drain.join(timeout=5)
+                print("".join(stderr_lines[-20:]))
                 return None
 
             try:

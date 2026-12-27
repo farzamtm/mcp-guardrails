@@ -17,9 +17,10 @@ mkdir -p "$AUDIT_DIR"
 # Refused calls are audited but not charged to a budget, so the budgets do not
 # bound this directory. Oldest first, until what is left fits.
 #
-# Never a log written to in the last day: it may belong to a proxy that is still
-# running, which would go on writing to a deleted file. If those alone take too
-# much space they stay, and a full share stops calls rather than losing records.
+# Never the log of a proxy that is still running, which would go on writing to a
+# deleted file. Each one keeps its log's date fresh, below, so a log untouched for
+# a day is closed. If the others alone take too much space they stay, and a full
+# share stops calls rather than losing records.
 find "$AUDIT_DIR" -name '*.jsonl' -mtime "+$KEEP_DAYS" -exec rm -f {} +
 while [ "$(du -sk "$AUDIT_DIR" | cut -f1)" -gt "$KEEP_KIB" ]; do
   # The names are written below, without spaces, so parsing ls is safe.
@@ -41,4 +42,13 @@ ulimit -f $((RUN_KIB * 2))
 # a container restarted in place, which must not reopen a file that is full.
 GUARDRAILS_AUDIT="$AUDIT_DIR/$(hostname)-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
 export GUARDRAILS_AUDIT
+
+# Marks the log as in use even while there are no calls to record. $$ is still the
+# proxy after the exec, so this ends with it. Its output goes nowhere because
+# stdout is the proxy's.
+TOUCH_SECONDS="${DEMO_AUDIT_TOUCH_SECONDS:-3600}"
+while sleep "$TOUCH_SECONDS" && kill -0 $$; do
+  touch -c "$GUARDRAILS_AUDIT" || :
+done </dev/null >/dev/null 2>&1 &
+
 exec mcp-guardrails "$@"
