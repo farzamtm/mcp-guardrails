@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.Metrics;
 using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
@@ -212,6 +213,30 @@ public sealed class GuardrailsCallPipelineTests
             await Registry.DisposeAsync();
             await _server.DisposeAsync();
         }
+    }
+
+    /// <summary>The error.type of every counted call; null for a success.</summary>
+    private sealed class ErrorTypes : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+
+        public ErrorTypes(ToolCallTelemetry telemetry)
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (ReferenceEquals(instrument.Meter, telemetry.Meter) && instrument.Name == "mcp_guardrails.tool_calls")
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+                Seen.Add(tags.ToArray().FirstOrDefault(tag => tag.Key == TelemetryAttributes.ErrorType).Value));
+            _listener.Start();
+        }
+
+        public List<object?> Seen { get; } = [];
+
+        public void Dispose() => _listener.Dispose();
     }
 
     private static McpServerTool Echo() => McpServerTool.Create(
@@ -1021,9 +1046,11 @@ public sealed class GuardrailsCallPipelineTests
     {
         await using var h = await Harness.StartAsync();
         h.Sink.FailsToWrite = true;
+        using var errors = new ErrorTypes(h.Telemetry);
 
         var result = await h.CallAsync("fs__echo", "hello");
 
+        Assert.Equal(typeof(AuditLogException).FullName, Assert.Single(errors.Seen));
         Assert.Equal(1, h.Forwarded);
         Assert.True(result.IsError);
         Assert.Contains("could not be recorded", Text(result));
@@ -1036,6 +1063,7 @@ public sealed class GuardrailsCallPipelineTests
     {
         await using var h = await Harness.StartAsync();
         h.Sink.FailsToWrite = true;
+        using var errors = new ErrorTypes(h.Telemetry);
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await h.Pipeline.InvokeAsync(
@@ -1044,6 +1072,7 @@ public sealed class GuardrailsCallPipelineTests
                 (_, _) => throw new InvalidOperationException("boom")));
 
         Assert.Equal("boom", thrown.Message);
+        Assert.Equal(typeof(InvalidOperationException).FullName, Assert.Single(errors.Seen));
     }
 
     [Fact]

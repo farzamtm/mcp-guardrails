@@ -90,6 +90,41 @@ public sealed class JsonlAuditSinkFailureTests
         var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
         Assert.IsType<IOException>(closing.Exception);
     }
+
+    /// <summary>
+    /// Every caller waits for its flush, so a writer that kept collecting while
+    /// new records arrive would never answer the first ones.
+    /// </summary>
+    [Fact]
+    public async Task UnderLoad_EarlyRecordsAreConfirmedBeforeTheQueueIsEmpty()
+    {
+        const int queued = JsonlAuditSink.MaxBatch + 10;
+        var stream = new SteppedStream();
+        await using var sink = new JsonlAuditSink(stream, capacity: 10_000, logger: null, "test");
+
+        List<Task> writes = [];
+
+        try
+        {
+            // The first record parks the drain loop in its flush, so the rest queue up.
+            var first = sink.WriteAsync(Record(0)).AsTask();
+            await stream.Flushing.WaitAsync(_timeout);
+            writes.AddRange(Enumerable.Range(1, queued).Select(i => sink.WriteAsync(Record(i)).AsTask()));
+
+            stream.AllowFlushes(2);
+            await first.WaitAsync(_timeout);
+            await Task.WhenAll(writes.Take(JsonlAuditSink.MaxBatch)).WaitAsync(_timeout);
+
+            Assert.All(writes.Skip(JsonlAuditSink.MaxBatch), write => Assert.False(write.IsCompleted));
+        }
+        finally
+        {
+            // Also when the test fails, or disposing the sink would wait forever.
+            stream.AllowFlushes(100);
+        }
+
+        await Task.WhenAll(writes).WaitAsync(_timeout);
+    }
 }
 
 /// <summary>Captures log entries so a test can assert the failure was reported.</summary>
@@ -133,6 +168,23 @@ internal sealed class GatedFailingStream : FailingStreamBase
         _entered.TrySetResult();
         await Release.Task;
         throw Fail();
+    }
+}
+
+/// <summary>Accepts writes, but finishes a flush only when the test allows one.</summary>
+internal sealed class SteppedStream : MemoryStream
+{
+    private readonly SemaphoreSlim _allowed = new(0);
+    private readonly TaskCompletionSource _flushing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Flushing => _flushing.Task;
+
+    public void AllowFlushes(int count) => _allowed.Release(count);
+
+    public override async Task FlushAsync(CancellationToken cancellationToken)
+    {
+        _flushing.TrySetResult();
+        await _allowed.WaitAsync(cancellationToken);
     }
 }
 

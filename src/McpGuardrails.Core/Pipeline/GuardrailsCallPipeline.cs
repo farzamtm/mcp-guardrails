@@ -384,9 +384,7 @@ public sealed class GuardrailsCallPipeline
         var record = ToAuditRecord(
             toolName, server, downstreamTool, caller, arguments, scope, elapsed, result, thrown);
 
-        // Same duration and decision as the record, so a dashboard and the
-        // log never disagree about the same call.
-        span.Complete(scope.Decision, elapsed, result?.IsError is true, thrown);
+        AuditLogException? unrecorded = null;
 
         try
         {
@@ -395,7 +393,23 @@ public sealed class GuardrailsCallPipeline
             // exactly the case an audit log exists for.
             await _audit.WriteAsync(record, CancellationToken.None);
         }
-        catch (AuditLogException) when (thrown is null)
+        catch (AuditLogException ex)
+        {
+            unrecorded = ex;
+        }
+
+        // After the record, so that a call answered with an error below is not
+        // counted as a success, and the time spent writing the record is included.
+        // If the call failed on its own, that error says more.
+        span.Complete(
+            scope.Decision, Stopwatch.GetElapsedTime(startedAt), result?.IsError is true, thrown ?? unrecorded);
+
+        if (thrown is not null)
+        {
+            ExceptionDispatchInfo.Throw(thrown);
+        }
+
+        if (unrecorded is not null)
         {
             // The one case where audit changes the outcome of a call: a normal
             // answer would claim a record that does not exist. The action itself
@@ -403,15 +417,6 @@ public sealed class GuardrailsCallPipeline
             return Error(
                 $"'{toolName}' could not be recorded in the guardrails audit log, so its result is " +
                 "withheld. It may already have taken effect: do not call it again. This needs an operator.");
-        }
-        catch (AuditLogException)
-        {
-            // The call failed on its own; that error says more.
-        }
-
-        if (thrown is not null)
-        {
-            ExceptionDispatchInfo.Throw(thrown);
         }
 
         return result!;

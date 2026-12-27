@@ -19,8 +19,8 @@ namespace McpGuardrails.Core.Audit;
 ///   - a producer WAITS until its own record is written, or learns that it was not
 ///
 /// Without that last wait, a call could be answered normally and its record then
-/// lost with the rest of the buffer when the disk fills. The wait is cheap: all
-/// records queued at that moment share one flush.
+/// lost with the rest of the buffer when the disk fills. The wait is cheap:
+/// records queued at that moment share a flush.
 ///
 /// "Written" means handed to the operating system, not forced onto the disk: a
 /// killed proxy loses nothing, a machine that loses power may.
@@ -35,6 +35,12 @@ namespace McpGuardrails.Core.Audit;
 /// </remarks>
 public sealed class JsonlAuditSink : IAuditSink
 {
+    /// <summary>
+    /// Records written before a flush. Callers wait for the flush, and under
+    /// steady load the queue may never be empty, so it cannot be the only end.
+    /// </summary>
+    internal const int MaxBatch = 256;
+
     private readonly Channel<PendingRecord> _channel;
     private readonly StreamWriter _writer;
     private readonly Task _drainLoop;
@@ -146,9 +152,9 @@ public sealed class JsonlAuditSink : IAuditSink
     /// </summary>
     /// <remarks>
     /// The nested loop is the point. WaitToReadAsync parks until something arrives;
-    /// the inner TryRead loop then takes everything currently queued without
-    /// awaiting. So a burst of 500 calls costs one flush, not 500, while a single
-    /// quiet call still reaches disk immediately.
+    /// the inner TryRead loop then takes what is queued, up to MaxBatch. So a
+    /// burst of 200 calls costs one flush, not 200, while a single quiet call
+    /// still reaches disk immediately.
     /// </remarks>
     private async Task DrainAsync()
     {
@@ -161,7 +167,7 @@ public sealed class JsonlAuditSink : IAuditSink
         {
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                while (reader.TryRead(out var pending))
+                while (batch.Count < MaxBatch && reader.TryRead(out var pending))
                 {
                     batch.Add(pending.Written);
 
