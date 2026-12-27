@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using McpGuardrails.Core.Audit;
 using Microsoft.Extensions.Logging;
 
@@ -34,7 +33,7 @@ public sealed class JsonlAuditSinkFailureTests
     {
         await using var sink = new JsonlAuditSink(new FailingStream(), capacity: 1, logger: null, "test");
 
-        var ex = await Assert.ThrowsAsync<ChannelClosedException>(async () =>
+        var ex = await Assert.ThrowsAsync<AuditLogException>(async () =>
         {
             // Far more than the capacity: without the fix, the third write parks
             // forever and the timeout turns that into a failure.
@@ -49,33 +48,36 @@ public sealed class JsonlAuditSinkFailureTests
     }
 
     /// <summary>
-    /// Fail closed, but loudly: the operator is told the log broke and how many
-    /// accepted records never reached it.
+    /// A record is only reported as written once it is. Otherwise the call it
+    /// belongs to could be answered normally and then be missing from the log.
     /// </summary>
     [Fact]
-    public async Task WriteFailure_IsLoggedWithTheNumberOfQueuedRecordsLost()
+    public async Task WriteFailure_ReachesEveryCallerStillWaiting_AndIsLogged()
     {
         var stream = new GatedFailingStream();
         var logger = new RecordingLogger();
         var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl");
 
         // The first record parks the drain loop inside the write...
-        await sink.WriteAsync(Record(0));
+        List<Task> writes = [sink.WriteAsync(Record(0)).AsTask()];
         await stream.Entered.WaitAsync(_timeout);
 
-        Assert.False(sink.IsFaulted);
-
         // ...so these three are queued behind it when the write fails.
-        for (var i = 1; i <= 3; i++)
-        {
-            await sink.WriteAsync(Record(i));
-        }
+        writes.AddRange(Enumerable.Range(1, 3).Select(i => sink.WriteAsync(Record(i)).AsTask()));
+
+        Assert.False(sink.IsFaulted);
+        Assert.All(writes, write => Assert.False(write.IsCompleted));
 
         stream.Release.SetResult();
 
-        // Dispose waits for the drain loop, so the failure has been handled once
-        // it returns. It must still complete, and must not throw even though
-        // closing the writer fails the same way the write did.
+        foreach (var write in writes)
+        {
+            var ex = await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+            Assert.IsType<IOException>(ex.InnerException);
+        }
+
+        // Must not throw even though closing the writer fails the same way the
+        // write did.
         await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
 
         Assert.True(sink.IsFaulted);
@@ -83,7 +85,7 @@ public sealed class JsonlAuditSinkFailureTests
         var critical = Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
         Assert.IsType<IOException>(critical.Exception);
         Assert.Contains("'audit.jsonl'", critical.Message);
-        Assert.Contains("3 queued record(s) were lost", critical.Message);
+        Assert.Contains("4 record(s)", critical.Message);
 
         var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
         Assert.IsType<IOException>(closing.Exception);

@@ -1,3 +1,4 @@
+using McpGuardrails.Core.Audit;
 using McpGuardrails.Core.Hosting;
 using McpGuardrails.Core.Text;
 
@@ -73,6 +74,14 @@ internal static class CommandTable
             // messages list errors one per line.
             await Console.Error.WriteLineAsync(TerminalText.PrintableLines(ex.Message));
             return ex.ExitCode;
+        }
+        catch (AuditLogException ex)
+        {
+            // Startup and the pins commands record what they did. Without a log
+            // the proxy would only refuse every call, so it does not start.
+            await Console.Error.WriteLineAsync(
+                TerminalText.PrintableLines($"{ex.Message} {ex.InnerException?.Message}"));
+            return 1;
         }
     }
 }

@@ -43,8 +43,16 @@ public sealed class GuardrailsCallPipelineTests
 
         public bool IsFaulted { get; set; }
 
+        /// <summary>The log breaks while a call is running, after it was let through.</summary>
+        public bool FailsToWrite { get; set; }
+
         public ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default)
         {
+            if (FailsToWrite)
+            {
+                throw new AuditLogException("disk full");
+            }
+
             Records.Add(record);
             return ValueTask.CompletedTask;
         }
@@ -1006,6 +1014,36 @@ public sealed class GuardrailsCallPipelineTests
         Assert.Contains("'fs__echo'", Text(result));
         Assert.Equal(0, h.Forwarded);
         Assert.Empty(h.Sink.Records);
+    }
+
+    [Fact]
+    public async Task ACallThatCannotBeRecorded_IsNotReportedAsDone()
+    {
+        await using var h = await Harness.StartAsync();
+        h.Sink.FailsToWrite = true;
+
+        var result = await h.CallAsync("fs__echo", "hello");
+
+        Assert.Equal(1, h.Forwarded);
+        Assert.True(result.IsError);
+        Assert.Contains("could not be recorded", Text(result));
+        Assert.Contains("may already have taken effect", Text(result));
+        Assert.DoesNotContain("hello", Text(result));
+    }
+
+    [Fact]
+    public async Task AFailingForwardThatCannotBeRecorded_KeepsItsOwnError()
+    {
+        await using var h = await Harness.StartAsync();
+        h.Sink.FailsToWrite = true;
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await h.Pipeline.InvokeAsync(
+                Call("fs__echo"),
+                h.InBand,
+                (_, _) => throw new InvalidOperationException("boom")));
+
+        Assert.Equal("boom", thrown.Message);
     }
 
     [Fact]

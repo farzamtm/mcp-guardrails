@@ -15,11 +15,12 @@ wrapper but not the underlying `ProtocolTool`, so `tools/list` advertises the ol
 name while `tools/call` expects the new one. `ToolNamespacer.Qualify(string, Tool)`
 copies the DTO properly; there's a regression test pinning it.
 
-**Audit backpressure is deliberate.** The sink hands records to a bounded channel
-so tool calls never wait on disk, but when that buffer fills producers *wait*
-rather than drop. For a security tool, "no record exists" and "nothing happened"
-must not be indistinguishable. Dropping would keep the agent fast at the cost of
-losing evidence; that is the wrong trade here.
+**A tool call waits for its audit record.** One background writer owns the file,
+and a call is answered only once its record is written; calls that finish together
+share one flush. For a security tool, "no record exists" and "nothing happened"
+must not be indistinguishable. Answering first would keep the agent slightly
+faster at the cost of losing evidence when the disk fills; that is the wrong
+trade here.
 
 **Audit is the outermost filter.** Filters nest like onion layers and the first
 registered is the outermost, so audit wraps everything. That ordering is what lets

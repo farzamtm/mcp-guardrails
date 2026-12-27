@@ -21,12 +21,13 @@ public interface IAuditSink : IAsyncDisposable
     bool IsFaulted { get; }
 
     /// <summary>
-    /// Records one audited event.
+    /// Records one audited event, and returns once it is written.
     /// </summary>
     /// <remarks>
-    /// Async because a full buffer applies backpressure rather than discarding
-    /// the record. See JsonlAuditSink for why losing audit lines is treated as
-    /// worse than briefly slowing a tool call.
+    /// The caller waits so that it never reports a call as done while its record
+    /// can still be lost. See JsonlAuditSink for why that is treated as worse than
+    /// briefly slowing a tool call.
     /// </remarks>
+    /// <exception cref="AuditLogException">The record was not written.</exception>
     ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default);
 }

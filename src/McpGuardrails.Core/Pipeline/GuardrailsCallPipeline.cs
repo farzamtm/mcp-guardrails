@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using McpGuardrails.Core.Access;
 using McpGuardrails.Core.Approval;
@@ -372,30 +373,48 @@ public sealed class GuardrailsCallPipeline
         try
         {
             result = await next(cancellationToken);
-            return result;
         }
         catch (Exception ex)
         {
-            // Record the failure, then rethrow. Audit observes; it must never
-            // change the outcome of a call.
+            // Recorded first, rethrown below.
             thrown = ex;
-            throw;
         }
-        finally
+
+        var elapsed = Stopwatch.GetElapsedTime(startedAt);
+        var record = ToAuditRecord(
+            toolName, server, downstreamTool, caller, arguments, scope, elapsed, result, thrown);
+
+        // Same duration and decision as the record, so a dashboard and the
+        // log never disagree about the same call.
+        span.Complete(scope.Decision, elapsed, result?.IsError is true, thrown);
+
+        try
         {
-            var elapsed = Stopwatch.GetElapsedTime(startedAt);
-            var record = ToAuditRecord(
-                toolName, server, downstreamTool, caller, arguments, scope, elapsed, result, thrown);
-
-            // Same duration and decision as the record, so a dashboard and the
-            // log never disagree about the same call.
-            span.Complete(scope.Decision, elapsed, result?.IsError is true, thrown);
-
             // CancellationToken.None on purpose: if the caller cancelled, we
             // still want the record. Losing the evidence of an aborted call is
             // exactly the case an audit log exists for.
             await _audit.WriteAsync(record, CancellationToken.None);
         }
+        catch (AuditLogException) when (thrown is null)
+        {
+            // The one case where audit changes the outcome of a call: a normal
+            // answer would claim a record that does not exist. The action itself
+            // cannot be taken back, so the model is told not to repeat it.
+            return Error(
+                $"'{toolName}' could not be recorded in the guardrails audit log, so its result is " +
+                "withheld. It may already have taken effect: do not call it again. This needs an operator.");
+        }
+        catch (AuditLogException)
+        {
+            // The call failed on its own; that error says more.
+        }
+
+        if (thrown is not null)
+        {
+            ExceptionDispatchInfo.Throw(thrown);
+        }
+
+        return result!;
     }
 
     private AuditRecord ToAuditRecord(

@@ -399,9 +399,9 @@ official [C# SDK](https://github.com/modelcontextprotocol/csharp-sdk).
 - **Native AOT clean.** There is no reflection-based binding: YAML is parsed to
   a JSON tree and bound by source-generated serializers, because a trimmed
   reflection binder would quietly produce a policy with no rules.
-- **Audit never drops.** A bounded channel applies backpressure rather than
-  discarding records, because for a security tool, "no record" must not look
-  like "nothing happened".
+- **Audit never drops silently.** A call is answered only once its record is
+  written, because for a security tool, "no record" must not look like "nothing
+  happened".
 - **Telemetry stricter than the log.** Spans carry rule names and exception
   types, never argument values, and a denial is not counted as an error.
 
