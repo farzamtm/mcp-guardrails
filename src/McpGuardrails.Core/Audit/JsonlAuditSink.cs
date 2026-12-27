@@ -282,14 +282,19 @@ public sealed class JsonlAuditSink : IAuditSink
         try
         {
             // Only the wait is limited. On a stalled disk the task itself goes on,
-            // and closes the file if the disk ever answers again.
-            await DrainAndCloseAsync().WaitAsync(_stallTimeout).ConfigureAwait(false);
+            // and closes the file if the disk ever answers again. It needs a thread
+            // of its own, because closing a file handle blocks: called directly,
+            // it could hold this thread before the limit applies.
+            await Task.Run(DrainAndCloseAsync).WaitAsync(_stallTimeout).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (TimeoutException ex)
         {
-            // Closing flushes, and after a write failure the flush fails the same
-            // way. Shutdown must not throw over that - but it must not hide it either.
-            _logger.LogError(ex, "Audit log '{AuditLog}' could not be closed cleanly.", _name);
+            _logger.LogError(
+                ex,
+                "Audit log '{AuditLog}' was not closed within {Seconds} s. Records may be missing from it. " +
+                "Shutting down without waiting for it.",
+                _name,
+                _stallTimeout.TotalSeconds);
         }
     }
 
@@ -298,7 +303,18 @@ public sealed class JsonlAuditSink : IAuditSink
     private async Task DrainAndCloseAsync()
     {
         await _drainLoop.ConfigureAwait(false);
-        await _writer.DisposeAsync().ConfigureAwait(false);
+
+        try
+        {
+            await _writer.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Closing flushes, and after a write failure the flush fails the same
+            // way. Shutdown must not throw over that - but it must not hide it
+            // either. Logged here because DisposeAsync may have stopped waiting.
+            _logger.LogError(ex, "Audit log '{AuditLog}' could not be closed cleanly.", _name);
+        }
     }
 
     /// <summary>A record, and the caller waiting to hear that it was written.</summary>
