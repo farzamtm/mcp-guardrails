@@ -60,6 +60,19 @@ public sealed class JsonlAuditSinkTests : IDisposable
     }
 
     [Fact]
+    public async Task ARecordIsInTheFile_OnceItsWriteReturns()
+    {
+        await using var sink = new JsonlAuditSink(LogPath);
+
+        await sink.WriteAsync(Record("fs__read_file"));
+
+        // Read while the sink still has the file open, before Dispose flushes.
+        await using var file = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(file);
+        Assert.Contains("fs__read_file", await reader.ReadToEndAsync());
+    }
+
+    [Fact]
     public async Task CreatesParentDirectory()
     {
         var nested = Path.Combine(_directory, "deep", "deeper", "audit.jsonl");
@@ -80,15 +93,18 @@ public sealed class JsonlAuditSinkTests : IDisposable
     public async Task DisposeDrainsBufferedRecords()
     {
         const int count = 500;
+        List<Task> writes = [];
 
         await using (var sink = new JsonlAuditSink(LogPath))
         {
+            // Not awaited, so that some are still queued when Dispose starts.
             for (var i = 0; i < count; i++)
             {
-                await sink.WriteAsync(Record($"fs__tool_{i}"));
+                writes.Add(sink.WriteAsync(Record($"fs__tool_{i}")).AsTask());
             }
         }
 
+        await Task.WhenAll(writes);
         var entries = await ReadLogAsync();
 
         Assert.Equal(count, entries.Count);

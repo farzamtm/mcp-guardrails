@@ -193,8 +193,8 @@ public sealed class ToolCallTelemetry : IDisposable
 /// </summary>
 /// <remarks>
 /// Disposing ends the span; <see cref="Complete"/> fills it in and records the
-/// metrics. They are separate so the caller can complete inside a <c>finally</c>
-/// with everything it learned, while <c>using</c> guarantees the span ends even
+/// metrics. They are separate so the caller can complete last, with
+/// everything it learned, while <c>using</c> guarantees the span ends even
 /// if completing never happens.
 /// </remarks>
 public sealed class ToolCallSpan : IDisposable
@@ -220,9 +220,9 @@ public sealed class ToolCallSpan : IDisposable
 
     /// <summary>Records how the call ended.</summary>
     /// <param name="decision">Final guardrail decision, or null if none was reached.</param>
-    /// <param name="duration">How long the call took, as the audit log measured it.</param>
+    /// <param name="duration">How long the call took, writing its audit record included.</param>
     /// <param name="resultIsError">Whether the result sent back had isError set.</param>
-    /// <param name="exception">What the call threw, if it threw.</param>
+    /// <param name="exception">What the call threw, or why it could not be recorded.</param>
     /// <remarks>
     /// A refusal is NOT an error here, even though the model receives it as an
     /// isError result. A denial is the guardrail working; painting it red would

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.Metrics;
 using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
@@ -43,8 +44,16 @@ public sealed class GuardrailsCallPipelineTests
 
         public bool IsFaulted { get; set; }
 
+        /// <summary>The log breaks while a call is running, after it was let through.</summary>
+        public bool FailsToWrite { get; set; }
+
         public ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default)
         {
+            if (FailsToWrite)
+            {
+                throw new AuditLogException("disk full");
+            }
+
             Records.Add(record);
             return ValueTask.CompletedTask;
         }
@@ -204,6 +213,30 @@ public sealed class GuardrailsCallPipelineTests
             await Registry.DisposeAsync();
             await _server.DisposeAsync();
         }
+    }
+
+    /// <summary>The error.type of every counted call; null for a success.</summary>
+    private sealed class ErrorTypes : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+
+        public ErrorTypes(ToolCallTelemetry telemetry)
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (ReferenceEquals(instrument.Meter, telemetry.Meter) && instrument.Name == "mcp_guardrails.tool_calls")
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+                Seen.Add(tags.ToArray().FirstOrDefault(tag => tag.Key == TelemetryAttributes.ErrorType).Value));
+            _listener.Start();
+        }
+
+        public List<object?> Seen { get; } = [];
+
+        public void Dispose() => _listener.Dispose();
     }
 
     private static McpServerTool Echo() => McpServerTool.Create(
@@ -1006,6 +1039,42 @@ public sealed class GuardrailsCallPipelineTests
         Assert.Contains("'fs__echo'", Text(result));
         Assert.Equal(0, h.Forwarded);
         Assert.Empty(h.Sink.Records);
+    }
+
+    [Fact]
+    public async Task ACallThatCannotBeRecorded_IsNotReportedAsDone()
+    {
+        await using var h = await Harness.StartAsync();
+        h.Sink.FailsToWrite = true;
+        using var errors = new ErrorTypes(h.Telemetry);
+
+        var result = await h.CallAsync("fs__echo", "hello");
+
+        Assert.Equal(typeof(AuditLogException).FullName, Assert.Single(errors.Seen));
+        Assert.Equal(1, h.Forwarded);
+        Assert.True(result.IsError);
+        Assert.Contains("could not be recorded", Text(result));
+        Assert.Contains("may already have taken effect", Text(result));
+        Assert.DoesNotContain("hello", Text(result));
+    }
+
+    [Fact]
+    public async Task AFailingForwardThatCannotBeRecorded_StillWarnsAgainstRepeatingIt()
+    {
+        await using var h = await Harness.StartAsync();
+        h.Sink.FailsToWrite = true;
+        using var errors = new ErrorTypes(h.Telemetry);
+
+        // The server may have acted before it failed, so the warning matters here too.
+        var result = await h.Pipeline.InvokeAsync(
+            Call("fs__echo"),
+            h.InBand,
+            (_, _) => throw new InvalidOperationException("boom"));
+
+        Assert.True(result.IsError);
+        Assert.Contains("could not be recorded", Text(result));
+        Assert.Contains("do not call it again", Text(result));
+        Assert.Equal(typeof(InvalidOperationException).FullName, Assert.Single(errors.Seen));
     }
 
     [Fact]

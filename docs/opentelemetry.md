@@ -56,7 +56,7 @@ it never left the proxy.
 | `mcp_guardrails.rule` | Rule that decided, or the budget limit (`session.max_cost`) |
 | `mcp_guardrails.budget.cost` | What the call costs against the budget |
 | `mcp_guardrails.approval.outcome` | `approved`, `declined`, `timed_out`, `unavailable`, `failed` |
-| `error.type` | Exception type, or `tool_error` when the downstream tool reported failure (semconv) |
+| `error.type` | Exception type, or `tool_error` when the downstream tool reported failure (semconv). `McpGuardrails.Core.Audit.AuditLogException` means the call could not be recorded |
 
 | Metric | Type | Attributes |
 | --- | --- | --- |

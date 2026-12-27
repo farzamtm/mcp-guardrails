@@ -598,11 +598,15 @@ start, not reviewed code.
 - **A record is written after the call finishes.** A proxy killed mid-call
   leaves no line for that call; there is no separate "call started" record.
 - **If the writer fails, the proxy stops forwarding.** A write error marks the
-  sink faulted, logs a critical error with the number of buffered records lost,
-  and every later call is refused before it is forwarded
-  ([`JsonlAuditSink`](../src/McpGuardrails.Core/Audit/JsonlAuditSink.cs)). The
-  call whose record hit the error had already been forwarded, and records still
-  buffered at that moment are lost.
+  sink faulted, logs a critical error with the number of records that may be
+  missing, and every later call is refused before it is forwarded
+  ([`JsonlAuditSink`](../src/McpGuardrails.Core/Audit/JsonlAuditSink.cs)). Calls
+  that were already running may have taken effect without a record. Their result
+  is withheld and the model is told so, also when the call itself failed, so no
+  call is reported as done unless its record was written. A disk or network share
+  that does not answer for 30 seconds counts as failed; records it accepted may
+  still appear later. Written means handed to the operating system: a power
+  failure can still lose the last records.
 - **No tamper evidence**, as above.
 - **Only `tools/call` is recorded.** `tools/list`, connection and approval
   prompts themselves are not separate events.

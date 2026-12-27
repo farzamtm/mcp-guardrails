@@ -16,12 +16,14 @@ namespace McpGuardrails.Core.LocalUi;
 /// <param name="DailyLimits">The policy's daily caps, shown beside the usage; null for none.</param>
 /// <param name="ApprovalSecret">The HMAC key proxies sign approval questions with: the one in the rendezvous file.</param>
 /// <param name="Token">The per-run token the page presents with every API call.</param>
+/// <param name="BudgetStorage">What the budget database is on; has to match the proxies' setting.</param>
 public sealed record DashboardOptions(
     string AuditPath,
     string BudgetDatabasePath,
     BudgetLimits? DailyLimits,
     byte[] ApprovalSecret,
-    string Token);
+    string Token,
+    BudgetStorageKind BudgetStorage = BudgetStorageKind.Local);
 
 /// <summary>One HTTP request, with only the parts the dashboard looks at.</summary>
 /// <param name="Method">The HTTP method.</param>
@@ -147,7 +149,7 @@ public sealed class DashboardApp
             GeneratedAt = _clock.GetUtcNow(),
             Audit = audit,
             Findings = AuditTail.Count(audit.Rows),
-            Budget = BudgetView.Read(_options.BudgetDatabasePath, _options.DailyLimits, _clock),
+            Budget = BudgetView.Read(_options.BudgetDatabasePath, _options.DailyLimits, _clock, _options.BudgetStorage),
             Approvals = [.. _inbox.Snapshot().Select(ForDisplay)],
         };
 

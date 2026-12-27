@@ -164,6 +164,10 @@ internal sealed class ServeCommand : ICliCommand
         // `budgets.daily` is configured.
         var budgetDbPath = CliPaths.ConfigPath("GUARDRAILS_BUDGET_DB", "budgets.db");
 
+        // Read even when no daily cap is configured, so a typo is reported now and
+        // not on the day someone adds one.
+        var budgetStorage = CliPaths.BudgetStorageSetting();
+
         // Captured so it can be disposed on exit; null when no daily cap is configured.
         SqliteBudgetStore? dailyStore = null;
         BudgetGate budget;
@@ -176,7 +180,7 @@ internal sealed class ServeCommand : ICliCommand
             // production.
             budget = BudgetGate.For(
                 startup.Budgets,
-                limits => dailyStore = new SqliteBudgetStore(budgetDbPath, limits));
+                limits => dailyStore = new SqliteBudgetStore(budgetDbPath, limits, storage: budgetStorage));
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {

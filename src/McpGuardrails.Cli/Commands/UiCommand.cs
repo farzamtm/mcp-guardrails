@@ -54,7 +54,8 @@ internal sealed class UiCommand : ICliCommand
             CliPaths.ConfigPath("GUARDRAILS_BUDGET_DB", "budgets.db"),
             policy.EffectiveBudgets.Daily,
             secret,
-            token));
+            token,
+            CliPaths.BudgetStorageSetting()));
 
         // An empty builder reads no configuration at all. An explicit Listen
         // beats ASPNETCORE_URLS but is *added to* any Kestrel:Endpoints from the

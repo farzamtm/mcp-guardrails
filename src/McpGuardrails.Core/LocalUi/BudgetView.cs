@@ -9,7 +9,12 @@ internal static class BudgetView
     /// <param name="path">The budget database the serving proxies charge.</param>
     /// <param name="limits">The policy's daily caps, or null when it has none.</param>
     /// <param name="clock">Where "today" comes from.</param>
-    public static BudgetUsage Read(string path, BudgetLimits? limits, TimeProvider clock)
+    /// <param name="storage">What the file is on: a reader has to use the proxies' kind of lock.</param>
+    public static BudgetUsage Read(
+        string path,
+        BudgetLimits? limits,
+        TimeProvider clock,
+        BudgetStorageKind storage = BudgetStorageKind.Local)
     {
         var period = SqliteBudgetStore.PeriodKey(clock.GetUtcNow());
 
@@ -42,6 +47,8 @@ internal static class BudgetView
             {
                 DataSource = path,
                 Mode = SqliteOpenMode.ReadOnly,
+                Vfs = BudgetStorage.FileLayer(storage, OperatingSystem.IsWindows()),
+                DefaultTimeout = SqliteBudgetStore.BusyTimeoutMilliseconds / 1000,
                 Pooling = false,
             }.ToString());
             connection.Open();

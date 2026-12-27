@@ -85,4 +85,28 @@ public sealed class BudgetViewTests : TempDirectoryTests
         Assert.False(usage.Available);
         Assert.NotNull(usage.Note);
     }
+
+    [Fact]
+    public void ADatabaseOnAShare_IsReadWithTheProxiesKindOfLock()
+    {
+        using (var store = new SqliteBudgetStore(Db, clock: new FixedClock(_now), storage: BudgetStorageKind.Network))
+        {
+            store.TryCharge(5);
+        }
+
+        var usage = BudgetView.Read(Db, limits: null, new FixedClock(_now), BudgetStorageKind.Network);
+
+        Assert.True(usage.Available);
+        Assert.Equal((1, 5), (usage.Calls, usage.Cost));
+
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Another proxy is in the middle of a charge and does not finish.
+        System.IO.Directory.CreateDirectory(Db + ".lock");
+
+        Assert.False(BudgetView.Read(Db, limits: null, new FixedClock(_now), BudgetStorageKind.Network).Available);
+    }
 }

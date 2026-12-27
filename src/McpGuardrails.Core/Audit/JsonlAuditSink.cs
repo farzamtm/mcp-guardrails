@@ -8,42 +8,52 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace McpGuardrails.Core.Audit;
 
 /// <summary>
-/// Appends audit records to a newline-delimited JSON file, off the calling thread.
+/// Appends audit records to a newline-delimited JSON file through one background writer.
 /// </summary>
 /// <remarks>
-/// This is the one place in the proxy where System.Threading.Channels genuinely
-/// earns its keep, so it is worth being precise about why.
+/// An audit log that silently drops lines is worthless for a security tool - "no
+/// record exists" and "nothing happened" would become indistinguishable. So:
 ///
-/// A tool call must not wait for a disk write. But an audit log that silently
-/// drops lines under load is worthless for a security tool - "no record exists"
-/// and "nothing happened" would become indistinguishable. So:
-///
-///   - producers (tool calls) hand records to a BOUNDED channel and move on
+///   - producers (tool calls) hand records to a BOUNDED channel
 ///   - a single background consumer owns the file and does all the I/O
-///   - when the buffer fills, producers WAIT rather than discard
+///   - a producer WAITS until its own record is written, or learns that it was not
 ///
-/// That last choice is the interesting one. FullMode.Wait means a disk that
-/// cannot keep up will eventually slow the agent down. The alternative,
-/// DropWrite, keeps the agent fast by losing evidence. For an auditing tool the
-/// first failure mode is the acceptable one, and 10,000 buffered records means
-/// it is essentially unreachable in practice.
+/// Without that last wait, a call could be answered normally and its record then
+/// lost with the rest of the buffer when the disk fills. The wait is cheap:
+/// records queued at that moment share a flush.
+///
+/// "Written" means handed to the operating system, not forced onto the disk: a
+/// killed proxy loses nothing, a machine that loses power may.
 ///
 /// A single consumer also removes all locking: only one thread ever touches the
 /// StreamWriter, so there is no synchronisation to get wrong.
 ///
 /// The same reasoning decides what happens when the disk itself fails. Carrying
-/// on without a log would be the DropWrite trade made permanent, so the sink
-/// fails closed instead: the error is logged, IsFaulted turns true, and every
-/// WriteAsync from then on throws rather than queueing evidence that will never
-/// be written. See DrainAsync.
+/// on without a log would leave calls with no evidence, so the sink fails closed
+/// instead: the error is logged, IsFaulted turns true, and every WriteAsync from
+/// then on throws. See DrainAsync. A disk that stops answering counts as failed
+/// too, after DefaultStallTimeout: see GiveUp.
 /// </remarks>
 public sealed class JsonlAuditSink : IAuditSink
 {
-    private readonly Channel<AuditRecord> _channel;
+    /// <summary>
+    /// Records written before a flush. Callers wait for the flush, and under
+    /// steady load the queue may never be empty, so it cannot be the only end.
+    /// </summary>
+    internal const int MaxBatch = 256;
+
+    /// <summary>
+    /// How long a caller waits before the disk counts as failed. Far above a slow
+    /// write, since the sink does not recover from it.
+    /// </summary>
+    internal static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly Channel<PendingRecord> _channel;
     private readonly StreamWriter _writer;
     private readonly Task _drainLoop;
     private readonly ILogger _logger;
     private readonly string _name;
+    private readonly TimeSpan _stallTimeout;
 
     // Written once by the drain loop, read by any producer thread.
     private volatile Exception? _fault;
@@ -63,14 +73,16 @@ public sealed class JsonlAuditSink : IAuditSink
     /// Test seam: writes to an arbitrary stream, so a test can inject one that
     /// fails the way a full or vanished disk does.
     /// </summary>
-    internal JsonlAuditSink(Stream stream, int capacity, ILogger? logger, string name)
+    internal JsonlAuditSink(
+        Stream stream, int capacity, ILogger? logger, string name, TimeSpan? stallTimeout = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
 
         _logger = logger ?? NullLogger.Instance;
         _name = name;
+        _stallTimeout = stallTimeout ?? DefaultStallTimeout;
 
-        _channel = Channel.CreateBounded<AuditRecord>(
+        _channel = Channel.CreateBounded<PendingRecord>(
             new BoundedChannelOptions(capacity)
             {
                 FullMode = BoundedChannelFullMode.Wait,
@@ -114,57 +126,127 @@ public sealed class JsonlAuditSink : IAuditSink
     public bool IsFaulted => _fault is not null;
 
     /// <inheritdoc />
-    /// <exception cref="ChannelClosedException">
-    /// The log could not be written; the inner exception says why.
+    /// <remarks>
+    /// <paramref name="cancellationToken"/> only covers the wait for room in the
+    /// queue. A queued record is written whatever happens to its caller.
+    /// </remarks>
+    /// <exception cref="AuditLogException">
+    /// The record was not written; the inner exception says why.
     /// </exception>
-    public ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default)
+    public async ValueTask WriteAsync(AuditRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
-        return _channel.Writer.WriteAsync(record, cancellationToken);
+
+        try
+        {
+            await WriteAndConfirmAsync(record, cancellationToken)
+                .WaitAsync(_stallTimeout, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            GiveUp(ex);
+            throw NotWritten(ex);
+        }
     }
+
+    private async Task WriteAndConfirmAsync(AuditRecord record, CancellationToken cancellationToken)
+    {
+        // Asynchronous continuations, or the callers would run on the drain loop.
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            await _channel.Writer
+                .WriteAsync(new PendingRecord(record, written), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            // Null when the sink was closed rather than broken.
+            throw NotWritten(_fault);
+        }
+
+        await written.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fails closed when the disk stops answering without reporting an error, as
+    /// a network share can.
+    /// </summary>
+    /// <remarks>
+    /// The channel is completed WITHOUT the error, so that the drain loop still
+    /// writes what was accepted if the disk ever answers again.
+    /// </remarks>
+    private void GiveUp(TimeoutException stalled)
+    {
+        _fault = stalled;
+
+        // False when another caller got here first and has already reported it.
+        if (_channel.Writer.TryComplete())
+        {
+            _logger.LogCritical(
+                stalled,
+                "Audit log '{AuditLog}' has not answered for {Seconds} s. Records may be missing from it. " +
+                "Further audited calls will be refused.",
+                _name,
+                _stallTimeout.TotalSeconds);
+        }
+    }
+
+    private AuditLogException NotWritten(Exception? cause) =>
+        new($"Audit log '{_name}' cannot be written.", cause);
 
     /// <summary>
     /// The single consumer: drains the channel in batches and flushes once per batch.
     /// </summary>
     /// <remarks>
     /// The nested loop is the point. WaitToReadAsync parks until something arrives;
-    /// the inner TryRead loop then takes everything currently queued without
-    /// awaiting. So a burst of 500 calls costs one flush, not 500, while a single
-    /// quiet call still reaches disk immediately.
+    /// the inner TryRead loop then takes what is queued, up to MaxBatch. So a
+    /// burst of 200 calls costs one flush, not 200, while a single quiet call
+    /// still reaches disk immediately.
     /// </remarks>
     private async Task DrainAsync()
     {
         var reader = _channel.Reader;
 
+        // Taken from the queue, not yet known to be written.
+        var batch = new List<TaskCompletionSource>();
+
         try
         {
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                while (reader.TryRead(out var record))
+                while (batch.Count < MaxBatch && reader.TryRead(out var pending))
                 {
+                    batch.Add(pending.Written);
+
                     // Serializing against the source-generated handle rather than by
                     // Type is what keeps this Native AOT safe.
                     var json = JsonSerializer.Serialize(
-                        record, GuardrailsJsonContext.Default.AuditRecord);
+                        pending.Record, GuardrailsJsonContext.Default.AuditRecord);
 
                     await _writer.WriteLineAsync(json).ConfigureAwait(false);
                 }
 
                 await _writer.FlushAsync().ConfigureAwait(false);
+
+                batch.ForEach(written => written.SetResult());
+                batch.Clear();
             }
         }
         catch (Exception ex)
         {
             // Fail closed. This loop is the only consumer, so if it simply ended
-            // the bounded channel would fill and every producer - every tool call -
-            // would wait forever on a record nobody will ever read. Completing the
-            // channel WITH the error instead wakes those waiters and makes every
-            // later WriteAsync throw at once, so the failure reaches the call path
-            // where it can be refused rather than hung.
+            // every producer - every tool call - would wait forever on a record
+            // nobody will ever read. Completing the channel WITH the error makes
+            // every later WriteAsync throw at once, and the callers already waiting
+            // are told below, so the failure reaches the call path where it can be
+            // refused rather than hung.
             //
             // No retry: what breaks a local append - a full disk, a deleted or
             // revoked file - does not heal in milliseconds, and retrying in a loop
-            // would only reintroduce the backpressure stall this is escaping. Nor
+            // would only reintroduce the stall this is escaping. Nor
             // is a single unserialisable record skipped: skipping would be exactly
             // the silent gap in the evidence this class exists to rule out.
             //
@@ -173,20 +255,20 @@ public sealed class JsonlAuditSink : IAuditSink
             _fault = ex;
             _channel.Writer.TryComplete(ex);
 
-            // Records accepted but never written cannot be saved, but they can be
-            // counted, so the gap in the log is at least visible and sized.
-            var lost = 0;
-            while (reader.TryRead(out _))
+            while (reader.TryRead(out var pending))
             {
-                lost++;
+                batch.Add(pending.Written);
             }
 
             _logger.LogCritical(
                 ex,
-                "Audit log '{AuditLog}' can no longer be written. {Lost} queued record(s) were lost, " +
-                "plus any not yet flushed. Further audited calls will be refused.",
+                "Audit log '{AuditLog}' can no longer be written. {Unwritten} record(s) may be missing " +
+                "from it. Further audited calls will be refused.",
                 _name,
-                lost);
+                batch.Count);
+
+            // After logging, so the reason is reported before any call fails over it.
+            batch.ForEach(written => written.SetException(NotWritten(ex)));
         }
     }
 
@@ -197,11 +279,12 @@ public sealed class JsonlAuditSink : IAuditSink
         // which ends the drain loop cleanly rather than abandoning buffered records.
         _channel.Writer.TryComplete();
 
-        // The drain loop handles its own failures, so this cannot throw.
-        await _drainLoop.ConfigureAwait(false);
-
         try
         {
+            // The drain loop handles its own failures, so this only throws when
+            // the disk has stalled. The writer is then left alone: the loop is
+            // still using it.
+            await _drainLoop.WaitAsync(_stallTimeout).ConfigureAwait(false);
             await _writer.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -211,4 +294,7 @@ public sealed class JsonlAuditSink : IAuditSink
             _logger.LogError(ex, "Audit log '{AuditLog}' could not be closed cleanly.", _name);
         }
     }
+
+    /// <summary>A record, and the caller waiting to hear that it was written.</summary>
+    private readonly record struct PendingRecord(AuditRecord Record, TaskCompletionSource Written);
 }

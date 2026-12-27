@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using McpGuardrails.Core.Audit;
 using Microsoft.Extensions.Logging;
 
@@ -14,6 +13,9 @@ namespace McpGuardrails.Core.Tests.Audit;
 public sealed class JsonlAuditSinkFailureTests
 {
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(10);
+
+    // Long enough for a test to set up, short enough not to slow the suite.
+    private static readonly TimeSpan _stall = TimeSpan.FromMilliseconds(300);
 
     private static AuditRecord Record(int i) => new()
     {
@@ -34,7 +36,7 @@ public sealed class JsonlAuditSinkFailureTests
     {
         await using var sink = new JsonlAuditSink(new FailingStream(), capacity: 1, logger: null, "test");
 
-        var ex = await Assert.ThrowsAsync<ChannelClosedException>(async () =>
+        var ex = await Assert.ThrowsAsync<AuditLogException>(async () =>
         {
             // Far more than the capacity: without the fix, the third write parks
             // forever and the timeout turns that into a failure.
@@ -49,33 +51,36 @@ public sealed class JsonlAuditSinkFailureTests
     }
 
     /// <summary>
-    /// Fail closed, but loudly: the operator is told the log broke and how many
-    /// accepted records never reached it.
+    /// A record is only reported as written once it is. Otherwise the call it
+    /// belongs to could be answered normally and then be missing from the log.
     /// </summary>
     [Fact]
-    public async Task WriteFailure_IsLoggedWithTheNumberOfQueuedRecordsLost()
+    public async Task WriteFailure_ReachesEveryCallerStillWaiting_AndIsLogged()
     {
         var stream = new GatedFailingStream();
         var logger = new RecordingLogger();
         var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl");
 
         // The first record parks the drain loop inside the write...
-        await sink.WriteAsync(Record(0));
+        List<Task> writes = [sink.WriteAsync(Record(0)).AsTask()];
         await stream.Entered.WaitAsync(_timeout);
 
-        Assert.False(sink.IsFaulted);
-
         // ...so these three are queued behind it when the write fails.
-        for (var i = 1; i <= 3; i++)
-        {
-            await sink.WriteAsync(Record(i));
-        }
+        writes.AddRange(Enumerable.Range(1, 3).Select(i => sink.WriteAsync(Record(i)).AsTask()));
+
+        Assert.False(sink.IsFaulted);
+        Assert.All(writes, write => Assert.False(write.IsCompleted));
 
         stream.Release.SetResult();
 
-        // Dispose waits for the drain loop, so the failure has been handled once
-        // it returns. It must still complete, and must not throw even though
-        // closing the writer fails the same way the write did.
+        foreach (var write in writes)
+        {
+            var ex = await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+            Assert.IsType<IOException>(ex.InnerException);
+        }
+
+        // Must not throw even though closing the writer fails the same way the
+        // write did.
         await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
 
         Assert.True(sink.IsFaulted);
@@ -83,10 +88,115 @@ public sealed class JsonlAuditSinkFailureTests
         var critical = Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
         Assert.IsType<IOException>(critical.Exception);
         Assert.Contains("'audit.jsonl'", critical.Message);
-        Assert.Contains("3 queued record(s) were lost", critical.Message);
+        Assert.Contains("4 record(s)", critical.Message);
 
         var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
         Assert.IsType<IOException>(closing.Exception);
+    }
+
+    /// <summary>
+    /// Every caller waits for its flush, so a writer that kept collecting while
+    /// new records arrive would never answer the first ones.
+    /// </summary>
+    [Fact]
+    public async Task UnderLoad_EarlyRecordsAreConfirmedBeforeTheQueueIsEmpty()
+    {
+        const int queued = JsonlAuditSink.MaxBatch + 10;
+        var stream = new SteppedStream();
+        await using var sink = new JsonlAuditSink(stream, capacity: 10_000, logger: null, "test");
+
+        List<Task> writes = [];
+
+        try
+        {
+            // The first record parks the drain loop in its flush, so the rest queue up.
+            var first = sink.WriteAsync(Record(0)).AsTask();
+            await stream.Flushing.WaitAsync(_timeout);
+            writes.AddRange(Enumerable.Range(1, queued).Select(i => sink.WriteAsync(Record(i)).AsTask()));
+
+            stream.AllowFlushes(2);
+            await first.WaitAsync(_timeout);
+            await Task.WhenAll(writes.Take(JsonlAuditSink.MaxBatch)).WaitAsync(_timeout);
+
+            Assert.All(writes.Skip(JsonlAuditSink.MaxBatch), write => Assert.False(write.IsCompleted));
+        }
+        finally
+        {
+            // Also when the test fails, or disposing the sink would wait forever.
+            stream.AllowFlushes(100);
+        }
+
+        await Task.WhenAll(writes).WaitAsync(_timeout);
+    }
+
+    /// <summary>
+    /// A network share can stop answering without ever reporting an error, and a
+    /// caller's own cancellation does not reach the audit write.
+    /// </summary>
+    [Fact]
+    public async Task StalledDisk_FailsCallersAndRefusesNewRecords_ButKeepsTheAcceptedOnes()
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            List<Task> writes = [sink.WriteAsync(Record(0)).AsTask()];
+            await stream.Flushing.WaitAsync(_timeout);
+            writes.Add(sink.WriteAsync(Record(1)).AsTask());
+
+            foreach (var write in writes)
+            {
+                var ex = await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+                Assert.IsType<TimeoutException>(ex.InnerException);
+            }
+
+            Assert.True(sink.IsFaulted);
+
+            var refused = await Assert.ThrowsAsync<AuditLogException>(
+                () => sink.WriteAsync(Record(2)).AsTask().WaitAsync(_timeout));
+            Assert.IsType<TimeoutException>(refused.InnerException);
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
+
+        await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+
+        // Reported once, however many callers were waiting.
+        Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
+
+        var log = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("fs__tool_0", log);
+        Assert.Contains("fs__tool_1", log);
+        Assert.DoesNotContain("fs__tool_2", log);
+    }
+
+    /// <summary>Otherwise a proxy with a stalled share could never shut down.</summary>
+    [Fact]
+    public async Task StalledDisk_DoesNotBlockShutdown()
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            var write = sink.WriteAsync(Record(0)).AsTask();
+            await stream.Flushing.WaitAsync(_timeout);
+
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+            await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+
+            var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
+            Assert.IsType<TimeoutException>(closing.Exception);
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
     }
 }
 
@@ -131,6 +241,23 @@ internal sealed class GatedFailingStream : FailingStreamBase
         _entered.TrySetResult();
         await Release.Task;
         throw Fail();
+    }
+}
+
+/// <summary>Accepts writes, but finishes a flush only when the test allows one.</summary>
+internal sealed class SteppedStream : MemoryStream
+{
+    private readonly SemaphoreSlim _allowed = new(0);
+    private readonly TaskCompletionSource _flushing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Flushing => _flushing.Task;
+
+    public void AllowFlushes(int count) => _allowed.Release(count);
+
+    public override async Task FlushAsync(CancellationToken cancellationToken)
+    {
+        _flushing.TrySetResult();
+        await _allowed.WaitAsync(cancellationToken);
     }
 }
 

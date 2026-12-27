@@ -99,6 +99,20 @@ budgets:
 
 - The file is `~/.mcp-guardrails/budgets.db`, overridable with
   `GUARDRAILS_BUDGET_DB`. It is only created when a `daily:` cap is configured.
+- **On a network share**, such as Azure Files or NFS, set
+  `GUARDRAILS_BUDGET_STORAGE=network`, on every proxy that uses the file. The
+  default, `local`, relies on file locks that shares do not reliably provide,
+  and two proxies could lose each other's charges. Any other value is a startup
+  error. Start with a new file: one made with `local` cannot be opened this way
+  on Linux or macOS.
+- **Do not share one file between Windows and Linux or macOS proxies** on a
+  network share. They lock it in different ways, so neither sees the other's
+  lock.
+- On Linux and macOS the lock is then a directory beside the file, named after
+  it with `.lock` added. A proxy killed in the middle of a charge can leave it
+  behind, and every later charge or start fails closed. Stop the proxies and
+  delete that directory, but keep a `-journal` file beside it: the next start
+  uses it to undo the interrupted charge.
 - **One file is one budget.** Every proxy pointed at the same file draws from
   the same day, so four parallel sessions do not get four days' worth. Give an
   agent its own file to give it a separate budget.
