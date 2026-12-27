@@ -602,8 +602,10 @@ start, not reviewed code.
   missing, and every later call is refused before it is forwarded
   ([`JsonlAuditSink`](../src/McpGuardrails.Core/Audit/JsonlAuditSink.cs)). Calls
   that were already running may have taken effect without a record. Their result
-  is withheld and the model is told so, so no call is reported as done unless its
-  record was written. Written means handed to the operating system: a power
+  is withheld and the model is told so, also when the call itself failed, so no
+  call is reported as done unless its record was written. A disk or network share
+  that does not answer for 30 seconds counts as failed; records it accepted may
+  still appear later. Written means handed to the operating system: a power
   failure can still lose the last records.
 - **No tamper evidence**, as above.
 - **Only `tools/call` is recorded.** `tools/list`, connection and approval

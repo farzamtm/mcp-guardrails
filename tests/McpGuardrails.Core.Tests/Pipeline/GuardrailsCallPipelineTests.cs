@@ -1059,19 +1059,21 @@ public sealed class GuardrailsCallPipelineTests
     }
 
     [Fact]
-    public async Task AFailingForwardThatCannotBeRecorded_KeepsItsOwnError()
+    public async Task AFailingForwardThatCannotBeRecorded_StillWarnsAgainstRepeatingIt()
     {
         await using var h = await Harness.StartAsync();
         h.Sink.FailsToWrite = true;
         using var errors = new ErrorTypes(h.Telemetry);
 
-        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await h.Pipeline.InvokeAsync(
-                Call("fs__echo"),
-                h.InBand,
-                (_, _) => throw new InvalidOperationException("boom")));
+        // The server may have acted before it failed, so the warning matters here too.
+        var result = await h.Pipeline.InvokeAsync(
+            Call("fs__echo"),
+            h.InBand,
+            (_, _) => throw new InvalidOperationException("boom"));
 
-        Assert.Equal("boom", thrown.Message);
+        Assert.True(result.IsError);
+        Assert.Contains("could not be recorded", Text(result));
+        Assert.Contains("do not call it again", Text(result));
         Assert.Equal(typeof(InvalidOperationException).FullName, Assert.Single(errors.Seen));
     }
 

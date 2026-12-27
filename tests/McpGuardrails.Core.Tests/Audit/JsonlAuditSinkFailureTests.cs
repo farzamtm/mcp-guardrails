@@ -14,6 +14,9 @@ public sealed class JsonlAuditSinkFailureTests
 {
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(10);
 
+    // Long enough for a test to set up, short enough not to slow the suite.
+    private static readonly TimeSpan _stall = TimeSpan.FromMilliseconds(300);
+
     private static AuditRecord Record(int i) => new()
     {
         Timestamp = DateTimeOffset.UnixEpoch,
@@ -124,6 +127,76 @@ public sealed class JsonlAuditSinkFailureTests
         }
 
         await Task.WhenAll(writes).WaitAsync(_timeout);
+    }
+
+    /// <summary>
+    /// A network share can stop answering without ever reporting an error, and a
+    /// caller's own cancellation does not reach the audit write.
+    /// </summary>
+    [Fact]
+    public async Task StalledDisk_FailsCallersAndRefusesNewRecords_ButKeepsTheAcceptedOnes()
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            List<Task> writes = [sink.WriteAsync(Record(0)).AsTask()];
+            await stream.Flushing.WaitAsync(_timeout);
+            writes.Add(sink.WriteAsync(Record(1)).AsTask());
+
+            foreach (var write in writes)
+            {
+                var ex = await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+                Assert.IsType<TimeoutException>(ex.InnerException);
+            }
+
+            Assert.True(sink.IsFaulted);
+
+            var refused = await Assert.ThrowsAsync<AuditLogException>(
+                () => sink.WriteAsync(Record(2)).AsTask().WaitAsync(_timeout));
+            Assert.IsType<TimeoutException>(refused.InnerException);
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
+
+        await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+
+        // Reported once, however many callers were waiting.
+        Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
+
+        var log = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("fs__tool_0", log);
+        Assert.Contains("fs__tool_1", log);
+        Assert.DoesNotContain("fs__tool_2", log);
+    }
+
+    /// <summary>Otherwise a proxy with a stalled share could never shut down.</summary>
+    [Fact]
+    public async Task StalledDisk_DoesNotBlockShutdown()
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            var write = sink.WriteAsync(Record(0)).AsTask();
+            await stream.Flushing.WaitAsync(_timeout);
+
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+            await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+
+            var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
+            Assert.IsType<TimeoutException>(closing.Exception);
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
     }
 }
 

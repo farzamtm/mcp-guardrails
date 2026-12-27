@@ -404,19 +404,20 @@ public sealed class GuardrailsCallPipeline
         span.Complete(
             scope.Decision, Stopwatch.GetElapsedTime(startedAt), result?.IsError is true, thrown ?? unrecorded);
 
-        if (thrown is not null)
-        {
-            ExceptionDispatchInfo.Throw(thrown);
-        }
-
         if (unrecorded is not null)
         {
             // The one case where audit changes the outcome of a call: a normal
             // answer would claim a record that does not exist. The action itself
-            // cannot be taken back, so the model is told not to repeat it.
+            // cannot be taken back, so the model is told not to repeat it. That
+            // goes for a call that failed as well: it may have acted first.
             return Error(
                 $"'{toolName}' could not be recorded in the guardrails audit log, so its result is " +
                 "withheld. It may already have taken effect: do not call it again. This needs an operator.");
+        }
+
+        if (thrown is not null)
+        {
+            ExceptionDispatchInfo.Throw(thrown);
         }
 
         return result!;

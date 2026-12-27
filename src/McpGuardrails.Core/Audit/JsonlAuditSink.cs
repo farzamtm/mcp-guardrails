@@ -31,7 +31,8 @@ namespace McpGuardrails.Core.Audit;
 /// The same reasoning decides what happens when the disk itself fails. Carrying
 /// on without a log would leave calls with no evidence, so the sink fails closed
 /// instead: the error is logged, IsFaulted turns true, and every WriteAsync from
-/// then on throws. See DrainAsync.
+/// then on throws. See DrainAsync. A disk that stops answering counts as failed
+/// too, after DefaultStallTimeout: see GiveUp.
 /// </remarks>
 public sealed class JsonlAuditSink : IAuditSink
 {
@@ -41,11 +42,18 @@ public sealed class JsonlAuditSink : IAuditSink
     /// </summary>
     internal const int MaxBatch = 256;
 
+    /// <summary>
+    /// How long a caller waits before the disk counts as failed. Far above a slow
+    /// write, since the sink does not recover from it.
+    /// </summary>
+    internal static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(30);
+
     private readonly Channel<PendingRecord> _channel;
     private readonly StreamWriter _writer;
     private readonly Task _drainLoop;
     private readonly ILogger _logger;
     private readonly string _name;
+    private readonly TimeSpan _stallTimeout;
 
     // Written once by the drain loop, read by any producer thread.
     private volatile Exception? _fault;
@@ -65,12 +73,14 @@ public sealed class JsonlAuditSink : IAuditSink
     /// Test seam: writes to an arbitrary stream, so a test can inject one that
     /// fails the way a full or vanished disk does.
     /// </summary>
-    internal JsonlAuditSink(Stream stream, int capacity, ILogger? logger, string name)
+    internal JsonlAuditSink(
+        Stream stream, int capacity, ILogger? logger, string name, TimeSpan? stallTimeout = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
 
         _logger = logger ?? NullLogger.Instance;
         _name = name;
+        _stallTimeout = stallTimeout ?? DefaultStallTimeout;
 
         _channel = Channel.CreateBounded<PendingRecord>(
             new BoundedChannelOptions(capacity)
@@ -127,6 +137,21 @@ public sealed class JsonlAuditSink : IAuditSink
     {
         ArgumentNullException.ThrowIfNull(record);
 
+        try
+        {
+            await WriteAndConfirmAsync(record, cancellationToken)
+                .WaitAsync(_stallTimeout, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            GiveUp(ex);
+            throw NotWritten(ex);
+        }
+    }
+
+    private async Task WriteAndConfirmAsync(AuditRecord record, CancellationToken cancellationToken)
+    {
         // Asynchronous continuations, or the callers would run on the drain loop.
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -136,12 +161,37 @@ public sealed class JsonlAuditSink : IAuditSink
                 .WriteAsync(new PendingRecord(record, written), cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (ChannelClosedException ex)
+        catch (ChannelClosedException)
         {
-            throw NotWritten(ex.InnerException);
+            // Null when the sink was closed rather than broken.
+            throw NotWritten(_fault);
         }
 
         await written.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fails closed when the disk stops answering without reporting an error, as
+    /// a network share can.
+    /// </summary>
+    /// <remarks>
+    /// The channel is completed WITHOUT the error, so that the drain loop still
+    /// writes what was accepted if the disk ever answers again.
+    /// </remarks>
+    private void GiveUp(TimeoutException stalled)
+    {
+        _fault = stalled;
+
+        // False when another caller got here first and has already reported it.
+        if (_channel.Writer.TryComplete())
+        {
+            _logger.LogCritical(
+                stalled,
+                "Audit log '{AuditLog}' has not answered for {Seconds} s. Records may be missing from it. " +
+                "Further audited calls will be refused.",
+                _name,
+                _stallTimeout.TotalSeconds);
+        }
     }
 
     private AuditLogException NotWritten(Exception? cause) =>
@@ -229,11 +279,12 @@ public sealed class JsonlAuditSink : IAuditSink
         // which ends the drain loop cleanly rather than abandoning buffered records.
         _channel.Writer.TryComplete();
 
-        // The drain loop handles its own failures, so this cannot throw.
-        await _drainLoop.ConfigureAwait(false);
-
         try
         {
+            // The drain loop handles its own failures, so this only throws when
+            // the disk has stalled. The writer is then left alone: the loop is
+            // still using it.
+            await _drainLoop.WaitAsync(_stallTimeout).ConfigureAwait(false);
             await _writer.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
