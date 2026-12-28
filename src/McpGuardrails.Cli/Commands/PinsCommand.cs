@@ -3,6 +3,7 @@ using McpGuardrails.Core.Pins;
 using McpGuardrails.Core.Policy;
 using McpGuardrails.Core.Text;
 using McpGuardrails.Core.Upstream;
+using Microsoft.Extensions.Logging;
 
 namespace McpGuardrails.Cli.Commands;
 
@@ -184,7 +185,12 @@ internal sealed class PinsCommand : ICliCommand
             throw new CommandFailedException(1, ex.Message);
         }
 
-        await using (var audit = new JsonlAuditSink(CliPaths.ConfigPath("GUARDRAILS_AUDIT", "audit.jsonl")))
+        // The sink reports a stalled or failed close only through its logger.
+        using var loggerFactory = LoggerFactory.Create(logging => CliLogging.ToStandardError(logging, listing: true));
+
+        await using (var audit = new JsonlAuditSink(
+            CliPaths.ConfigPath("GUARDRAILS_AUDIT", "audit.jsonl"),
+            logger: loggerFactory.CreateLogger<JsonlAuditSink>()))
         {
             await audit.WriteAsync(PinAudit.Reset(server, DateTimeOffset.UtcNow), CancellationToken.None);
         }

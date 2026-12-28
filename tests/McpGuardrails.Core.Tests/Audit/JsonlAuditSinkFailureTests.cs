@@ -174,9 +174,113 @@ public sealed class JsonlAuditSinkFailureTests
         Assert.DoesNotContain("fs__tool_2", log);
     }
 
-    /// <summary>Otherwise a proxy with a stalled share could never shut down.</summary>
+    /// <summary>
+    /// Otherwise a proxy with a stalled share could never shut down. Closing the
+    /// file flushes once more, so it can stall even when every record is written.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task StalledDisk_DoesNotBlockShutdown_AndTheFileIsClosedOnceItAnswers(int flushesBeforeTheStall)
+    {
+        var stream = new SteppedStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+        Task write;
+
+        try
+        {
+            write = sink.WriteAsync(Record(0)).AsTask();
+            await stream.Flushing.WaitAsync(_timeout);
+            stream.AllowFlushes(flushesBeforeTheStall);
+
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
+
+            var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
+            Assert.IsType<TimeoutException>(closing.Exception);
+            Assert.False(stream.Closed.IsCompleted);
+
+            // Before the disk answers again: the write has its own time limit, and
+            // would succeed if the disk came back just ahead of it.
+            if (flushesBeforeTheStall > 0)
+            {
+                await write.WaitAsync(_timeout);
+            }
+            else
+            {
+                await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+            }
+        }
+        finally
+        {
+            stream.AllowFlushes(100);
+        }
+
+        await stream.Closed.WaitAsync(_timeout);
+    }
+
+    /// <summary>
+    /// Closing a file handle has no asynchronous form, so on a stalled share it
+    /// holds its thread. That must not be the thread that is shutting down.
+    /// </summary>
     [Fact]
-    public async Task StalledDisk_DoesNotBlockShutdown()
+    public async Task CloseThatHoldsItsThread_DoesNotBlockShutdown()
+    {
+        using var stream = new BlockingCloseStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            // The failure ends the drain loop, so nothing is left to wait for
+            // before the file is closed.
+            await Assert.ThrowsAsync<AuditLogException>(
+                () => sink.WriteAsync(Record(0)).AsTask().WaitAsync(_timeout));
+
+            await Task.Run(() => sink.DisposeAsync().AsTask()).WaitAsync(_timeout);
+
+            var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
+            Assert.IsType<TimeoutException>(closing.Exception);
+        }
+        finally
+        {
+            stream.AllowClose();
+        }
+    }
+
+    /// <summary>
+    /// Shutdown stops waiting for a stalled close, so nobody is left to see how
+    /// it ends. A failure must still reach the log.
+    /// </summary>
+    [Fact]
+    public async Task CloseThatFailsAfterShutdownStoppedWaiting_IsStillReported()
+    {
+        using var stream = new BlockingCloseStream();
+        var logger = new RecordingLogger();
+        var sink = new JsonlAuditSink(stream, capacity: 10, logger, "audit.jsonl", _stall);
+
+        try
+        {
+            await Assert.ThrowsAsync<AuditLogException>(
+                () => sink.WriteAsync(Record(0)).AsTask().WaitAsync(_timeout));
+            await Task.Run(() => sink.DisposeAsync().AsTask()).WaitAsync(_timeout);
+        }
+        finally
+        {
+            stream.AllowClose();
+        }
+
+        Assert.True(
+            SpinWait.SpinUntil(() => logger.HasError<IOException>(), _timeout),
+            "The failed close was not reported.");
+    }
+
+    /// <summary>
+    /// The first close is still using the file after shutdown stopped waiting.
+    /// A second one beside it would close the file in the middle of a flush.
+    /// </summary>
+    [Fact]
+    public async Task DisposingAgainDuringAStall_WaitsForTheSameClose()
     {
         var stream = new SteppedStream();
         var logger = new RecordingLogger();
@@ -184,19 +288,18 @@ public sealed class JsonlAuditSinkFailureTests
 
         try
         {
-            var write = sink.WriteAsync(Record(0)).AsTask();
-            await stream.Flushing.WaitAsync(_timeout);
-
             await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
-            await Assert.ThrowsAsync<AuditLogException>(() => write.WaitAsync(_timeout));
+            await sink.DisposeAsync().AsTask().WaitAsync(_timeout);
 
-            var closing = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
-            Assert.IsType<TimeoutException>(closing.Exception);
+            Assert.False(stream.Closed.IsCompleted);
         }
         finally
         {
             stream.AllowFlushes(100);
         }
+
+        await stream.Closed.WaitAsync(_timeout);
+        Assert.False(logger.HasError<InvalidOperationException>());
     }
 }
 
@@ -204,6 +307,16 @@ public sealed class JsonlAuditSinkFailureTests
 internal sealed class RecordingLogger : ILogger
 {
     public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+
+    /// <summary>Safe to call while the sink may still be logging.</summary>
+    public bool HasError<TException>()
+        where TException : Exception
+    {
+        lock (Entries)
+        {
+            return Entries.Exists(e => e.Level == LogLevel.Error && e.Exception is TException);
+        }
+    }
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
@@ -248,16 +361,45 @@ internal sealed class GatedFailingStream : FailingStreamBase
 internal sealed class SteppedStream : MemoryStream
 {
     private readonly SemaphoreSlim _allowed = new(0);
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _flushing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task Flushing => _flushing.Task;
 
-    public void AllowFlushes(int count) => _allowed.Release(count);
+    public Task Closed => _closed.Task;
+
+    public void AllowFlushes(int count)
+    {
+        if (count > 0)
+        {
+            _allowed.Release(count);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        _closed.TrySetResult();
+    }
 
     public override async Task FlushAsync(CancellationToken cancellationToken)
     {
         _flushing.TrySetResult();
         await _allowed.WaitAsync(cancellationToken);
+    }
+}
+
+/// <summary>Fails every write, and then holds the thread that closes it.</summary>
+internal sealed class BlockingCloseStream : FailingStreamBase
+{
+    private readonly ManualResetEventSlim _allowed = new();
+
+    public void AllowClose() => _allowed.Set();
+
+    protected override void Dispose(bool disposing)
+    {
+        _allowed.Wait();
+        base.Dispose(disposing);
     }
 }
 
