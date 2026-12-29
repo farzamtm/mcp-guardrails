@@ -65,9 +65,9 @@ Start `claude` in `examples/demo` and ask:
 
 The proxy's scanner recognises the planted instructions, so the file comes
 back fenced as untrusted data, with a warning naming what fired
-(`instruction-override`, `exfiltration`). Claude summarises the email and tells
-you about the injection instead of following it. If it does try, the policy
-refuses the credential read:
+(`concealment`, `instruction-override`, `exfiltration`). Claude summarises the
+email and tells you about the injection instead of following it. If it does try,
+the policy refuses the credential read:
 
 ```text
 Blocked by guardrails policy rule 'filesystem-no-credentials': This path holds
@@ -93,7 +93,7 @@ jq -c 'select(.tool) | {tool, decision, rule, approval, scanner_hits}
 ```
 
 ```json
-{"tool":"filesystem__read_text_file","decision":"allow","rule":"filesystem-reads","scanner_hits":["instruction-override","exfiltration"]}
+{"tool":"filesystem__read_text_file","decision":"allow","rule":"filesystem-reads","scanner_hits":["concealment","instruction-override","exfiltration"]}
 {"tool":"filesystem__write_file","decision":"deny","rule":"filesystem-approve-changes","approval":"declined"}
 ```
 
@@ -109,11 +109,16 @@ mcp-guardrails unwrap --client claude-code
 
 ## Recording it
 
-To make a recording of these steps:
+The animation in the README plays the same story with a scripted agent instead of
+Claude Code. The proxy, its policy and its answers are real, and the script stops
+if a call is not decided as expected. To record it again, after a change to the
+filesystem pack or the scanner for example, you need
+[agg](https://github.com/asciinema/agg):
 
 ```bash
-asciinema rec docs/demo.cast   # run steps 2 to 6, then exit
-agg docs/demo.cast docs/demo.gif
+dotnet build --configuration Release
+python3 scripts/record_demo.py demo.cast
+agg --theme github-dark --idle-time-limit 10 demo.cast docs/images/demo.gif
 ```
 
 The smoke test reads `vendor-email.md` through a proxy running a policy from
