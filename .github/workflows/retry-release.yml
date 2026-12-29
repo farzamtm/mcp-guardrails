@@ -1,0 +1,43 @@
+name: Retry release
+
+# GitHub cancels a release build when no macOS machine is free for 15 minutes.
+# This re-runs such a build, and only such a build; the rules are in
+# scripts/retry_release.py. The result is still a draft a person publishes.
+#
+# A schedule rather than a reaction to the failed run: the shortage lasts longer
+# than a moment, and waiting inside a job would hold a machine to do nothing.
+on:
+  schedule:
+    # Not on the hour, when GitHub delays or drops scheduled runs most.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: retry-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: retry
+    # A fork has no releases of its own to retry.
+    if: github.repository == 'farzamtm/mcp-guardrails' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the script
+      checks: read # read why a job was cancelled
+      actions: write # re-run the build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Re-run a release that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/retry_release.py
