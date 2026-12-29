@@ -19,8 +19,8 @@ dotnet test
 python3 scripts/smoke.py     # end-to-end, spawns a real downstream server
 ```
 
-All three must pass before a change is considered done. CI runs exactly these on
-Linux, macOS and Windows.
+All three must pass before a change is considered done. CI builds and runs the
+unit tests on Linux, macOS and Windows, and the smoke test on Linux.
 
 [`scripts/preflight.sh`](scripts/preflight.sh) runs the entire pipeline —
 format, build, test, coverage gate, `ruff`, `shellcheck`, smoke test and the
@@ -115,9 +115,32 @@ Beyond that:
 
 - Unit tests (`tests/McpGuardrails.Core.Tests`) cover pure logic and must be fast.
 - `scripts/smoke.py` is the integration layer: it speaks real JSON-RPC to the
-  built binary and asserts on both the replies and the resulting audit log.
+  built binary and asserts on both the replies and the resulting audit log. It
+  prints one `PASS` line per check, about 300, and ends with `ALL OK`.
 - A bug fix should come with a test that fails without it. The regression test in
   `ToolNamespacerTests.Qualify_Tool_RenamesTheProtocolDto` is the pattern.
+- Core coverage is held at 100% line and branch by
+  [`scripts/coverage.sh`](scripts/coverage.sh), as a ratchet.
+
+The smoke test covers, among other things:
+
+- policy, session and daily budgets (including across restarts), and all four
+  approval outcomes, in band and through a webhook receiver that verifies
+  signatures;
+- a poisoned file caught on the way out, credentials redacted in both
+  directions, and the LLM classifier against a fake API;
+- argument detectors auditing, escalating and blocking;
+- a servers file with several stdio servers, an isolated environment and a
+  remote upstream, plus `validate` and `wrap`/`unwrap`;
+- a tool that changes between restarts, caught by its pin and accepted with
+  `pins accept`, and `scan` over a clean and a hostile server;
+- the dashboard's token and host checks, an audit view that never shows what a
+  call carried, and an approval asked and answered through it;
+- OAuth access tokens from a fixture authorization server, and `auth login`
+  against an OAuth-protected remote;
+- a server in a container that cannot read the host, reach the network or
+  write its own image;
+- OpenTelemetry export to a fake collector.
 
 ## Security
 
