@@ -1287,6 +1287,7 @@ def main() -> int:
         },
     )
     failures += check_audit_log()
+    failures += check_stops_promptly()
 
     # Phase 2: the same server behind a policy that denies by glob, by argument
     # and by annotation.
@@ -2499,6 +2500,49 @@ def check_classifier_audit_log() -> int:
     )
 
     return check.failures
+
+
+def check_stops_promptly() -> int:
+    """Stopping must not wait out a server's shutdown timeout.
+
+    The filesystem server exits as soon as its input closes. MCP SDK 2.2.0 never
+    closed it, so every stop took the full five seconds and ended in a kill.
+    """
+    proc = subprocess.Popen(
+        [BIN],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        env={
+            **os.environ,
+            "GUARDRAILS_SANDBOX": SANDBOX,
+            "GUARDRAILS_AUDIT": f"{SANDBOX}/audit-stop.jsonl",
+            "GUARDRAILS_POLICY": f"{SANDBOX}/no-such-policy.yaml",
+        },
+    )
+    if proc.stdin is None or proc.stdout is None:
+        raise RuntimeError("failed to open pipes to the server process")
+
+    proc.stdin.write(json.dumps(request(1, "tools/list", {})) + "\n")
+    proc.stdin.flush()
+    proc.stdout.readline()
+
+    started = time.monotonic()
+    proc.stdin.close()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    elapsed = time.monotonic() - started
+
+    # Below the five second timeout, with room for a slow CI machine.
+    ok = elapsed < 4
+    print(
+        f"{'PASS' if ok else 'FAIL'}  the proxy stops without waiting for a"
+        f" timeout ({elapsed:.1f}s)"
+    )
+    return 0 if ok else 1
 
 
 def check_audit_log() -> int:

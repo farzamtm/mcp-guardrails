@@ -17,8 +17,8 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 
 NO_RUNNER = "not acquired by Runner"
-# Counts the first run. With the hourly schedule in retry-release.yml this is
-# about five hours of trying.
+# Counts the first run. With the schedule in retry-release.yml, every three
+# hours, this is about 15 hours of trying.
 MAX_ATTEMPTS = 6
 # A release that failed days ago is a decision, not an outage.
 MAX_AGE = timedelta(days=2)

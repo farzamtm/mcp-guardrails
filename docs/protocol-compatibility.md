@@ -16,7 +16,7 @@ marked **(unverified)**.
 
 | | Supported today |
 | --- | --- |
-| SDK | [`ModelContextProtocol` 2.2.0](../src/McpGuardrails.Core/McpGuardrails.Core.csproj) |
+| SDK | [`ModelContextProtocol` 2.3.1](../src/McpGuardrails.Core/McpGuardrails.Core.csproj) |
 | Protocol revisions | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28 — the full set the SDK supports, on both sides |
 | Transport to the client | stdio, or stateless Streamable HTTP with `--transport http` (no `Mcp-Session-Id`, no GET/SSE stream, so no server-to-client requests) |
 | Authorization (upstream-facing) | Optional, per remote server (`x-guardrails.oauth`): the SDK's OAuth client — protected resource and authorization server discovery, dynamic client registration, authorization code with PKCE, refresh. Interactive only in `auth login`; serving uses stored tokens. Tested end to end against a fixture authorization server |
@@ -48,7 +48,7 @@ server accepts every revision it knows:
 - **Initialize-era clients** get the version they asked for if it is supported,
   and 2025-11-25 otherwise.
 - **2026-07-28 clients** that open with `server/discover` are offered the
-  per-request-metadata revisions, which in SDK 2.2.0 is 2026-07-28 alone.
+  per-request-metadata revisions, which in SDK 2.3.1 is 2026-07-28 alone.
 - **A client that skips the handshake** and sends `tools/call` straight away is
   served; the smoke test relies on this. It simply has no declared capabilities,
   which matters for approval (below).
@@ -81,7 +81,7 @@ through the proxy. That is also a security property — see the
 Each upstream's tool list is read once, at connect time. Tool definitions are
 copied field by field under the namespaced name — name, title, description,
 input and output schema, annotations, icons and `_meta`, which is every property
-`Tool` has in SDK 2.2.0
+`Tool` has in SDK 2.3.1
 ([`ToolNamespacer.Qualify`](../src/McpGuardrails.Core/Upstream/ToolNamespacer.cs)).
 A future SDK that adds a field will need that copy updated, or the field will be
 silently dropped.
@@ -192,7 +192,7 @@ for the MRTR approval channel.
 ## Sources
 
 - The code on this branch, as linked above.
-- `ModelContextProtocol.Core` 2.2.0 XML documentation for `McpClientOptions.ProtocolVersion`,
+- `ModelContextProtocol.Core` 2.3.1 XML documentation for `McpClientOptions.ProtocolVersion`,
   `McpClientOptions.DiscoverProbeTimeout`, `McpServerOptions.ProtocolVersion`,
   `McpProtocolVersions`, `McpServer.ElicitAsync` and the MRTR types.
 - C# SDK conceptual docs (MRTR, elicitation, stateless), retrieved through
