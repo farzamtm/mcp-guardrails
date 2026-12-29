@@ -174,7 +174,7 @@ up after a failed run, re-run it or start it with `auto`: a commit that was tagg
 but never built gets its release build started.
 
 GitHub cancels the macOS build when it has no machine free for 15 minutes.
-[`retry-release.yml`](.github/workflows/retry-release.yml) checks once an hour and
+[`retry-release.yml`](.github/workflows/retry-release.yml) checks every three hours and
 re-runs the newest release if that is the only thing that stopped it, up to six
 attempts in all. A build or test that fails is never retried.
 
