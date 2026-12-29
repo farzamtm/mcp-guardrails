@@ -100,10 +100,21 @@ Draft the title and body, show them, wait for a yes. `main` only ever moves
 through a reviewed PR.
 
 ```bash
-gh pr create --base main --head <your-branch>
+gh pr create --base main --head <your-branch> \
+  --assignee farzamtm --label <Patch|Minor|Major>
 ```
 
-The body says why the change exists and how it was verified.
+Every pull request has:
+
+- **The maintainer, `farzamtm`, as assignee.**
+- **Exactly one version label.** `Minor` for a `feat`, `Major` for a breaking
+  change, `Patch` for everything else. Say the same in the body.
+- **A body** that says why the change exists and how it was verified.
+
+The label is for the reader. The number itself comes from the commit messages
+(see [`scripts/next_version.py`](scripts/next_version.py)), so the two must
+agree. Before 1.0 a breaking change only raises the minor number, so label it
+`Minor` until then. If later commits change the bump, change the label too.
 
 ## Never without being asked
 
