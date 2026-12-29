@@ -173,6 +173,11 @@ start only tags a commit whose CI passed. To catch
 up after a failed run, re-run it or start it with `auto`: a commit that was tagged
 but never built gets its release build started.
 
+GitHub cancels the macOS build when it has no machine free for 15 minutes.
+[`retry-release.yml`](.github/workflows/retry-release.yml) checks once an hour and
+re-runs the newest release if that is the only thing that stopped it, up to six
+attempts in all. A build or test that fails is never retried.
+
 A local build still reports the version in `McpGuardrails.Cli.csproj`; only
 release builds take their version from the tag.
 
