@@ -109,7 +109,7 @@ mcp-guardrails unwrap --client claude-code
 
 ## Recording it
 
-The README's recording is made from exactly these steps:
+To make a recording of these steps:
 
 ```bash
 asciinema rec docs/demo.cast   # run steps 2 to 6, then exit
