@@ -11,9 +11,9 @@
 > [Certificate DRW-2026-PIA-014](https://www.drawerrr.com/certificate?id=DRW-2026-PIA-014)
 
 **A local guardrail proxy for the Model Context Protocol.** It sits between an
-MCP client and the MCP servers it calls, so you can see every tool call your
-agent makes, refuse the dangerous ones, and catch prompt injection hiding in
-what the tools send back. One binary, no cluster, no account.
+MCP client and the MCP servers it calls, so you can see every MCP tool call
+your agent makes through it, refuse the dangerous ones, and catch prompt
+injection hiding in what the tools send back. One binary, no cluster, no account.
 
 ```text
 MCP client  ──thinks it's talking to a server──►  GUARDRAILS  ──thinks it's a client──►  MCP servers
@@ -69,18 +69,27 @@ dotnet build
 alias mcp-guardrails="$PWD/src/McpGuardrails.Cli/bin/Debug/net10.0/McpGuardrails.Cli"
 ```
 
-**2. Put it in front of the servers your client already runs**
+The alias is for bash and zsh. On Windows, run `McpGuardrails.Cli.exe` from the
+same folder by its full path.
+
+**2. Put it in front of your client's servers**
 
 ```bash
 mcp-guardrails wrap --client claude-desktop --dry-run   # or claude-code, cursor, vscode
 mcp-guardrails wrap --client claude-desktop             # undo with: unwrap --client claude-desktop
 ```
 
-For Claude Code, run it in a project that has an `.mcp.json`; servers configured
-only in `~/.claude.json` can be [imported but not wrapped](docs/servers.md#the-fastest-way-in-wrap).
-
-Only **tools** pass through the proxy. If a server also offers prompts or
-resources, your client no longer sees them once it is wrapped.
+- **One config file is wrapped.** For Claude Code, Cursor and VS Code that is the
+  current project's file if it has one, so run `wrap` in your project. Servers
+  defined anywhere else still connect directly, with no guardrails. Check your
+  client's server list afterwards.
+- **Claude Code** needs a project `.mcp.json`. Servers in `~/.claude.json` can be
+  [imported but not wrapped](docs/servers.md#the-fastest-way-in-wrap).
+- **Only tools pass through.** Your client no longer sees a wrapped server's
+  prompts or resources, and a server that needs sampling, elicitation or roots
+  from the client does not get them.
+- **Wrapping again?** `unwrap` keeps `~/.mcp-guardrails/servers.yaml`, and `wrap`
+  will not overwrite it. Move that file aside first.
 
 **3. Give it a policy, and check it**
 
@@ -90,6 +99,10 @@ mcp-guardrails validate   # checks the servers file and the policy
 mcp-guardrails scan       # checks every server's tool definitions
 ```
 
+If `wrap` said it moved secrets, set those variables in this shell first, or all
+three commands stop with "is not set". Their names and values are in the `env` of
+the `guardrails` entry in your client's config.
+
 A policy from `init` **denies every call no rule matches**, so a server no pack
 covers is blocked until you add rules for it. See
 [unmatched calls are denied](docs/packs.md#unmatched-calls-are-denied) for how
@@ -98,8 +111,12 @@ to loosen that.
 **4. Restart your client and watch**
 
 ```bash
-mcp-guardrails ui         # live audit log, findings and approvals in a browser
+mcp-guardrails ui         # live audit log and findings in a browser
 ```
+
+A call held for approval is asked in your client, and refused if the client
+cannot ask. To answer in the dashboard instead, set `mode: local_ui` on the
+rule's [approval](docs/approval.md#asking-the-local-ui-instead).
 
 **Want to see it stop an attack first?** [The demo](docs/demo.md) takes about five
 minutes with Claude Code and a planted prompt injection. Without .NET, Docker is
@@ -115,7 +132,7 @@ docker build -f Dockerfile.try -t mcp-guardrails-try . && docker run --rm mcp-gu
 
 | | What it does | Docs |
 | --- | --- | --- |
-| **Audit** | Every call, including refused ones, to a JSONL log. With no policy at all it is a transparent recorder. | [audit log](docs/audit-log.md) |
+| **Audit** | Every call, including refused ones, to a JSONL log. With no policy at all, nothing is refused by a rule. | [audit log](docs/audit-log.md) |
 | **Policy** | YAML allow / deny / require-approval rules on tool names, annotations and arguments. Refusals tell the agent what to do instead. | [policy](docs/policy.md) |
 | **Policy packs** | Ready-made policies for filesystem, GitHub, git, Postgres, fetch, Playwright and Supabase. `policy test` checks a policy against example calls. | [packs](docs/packs.md) |
 | **Budgets** | Session, daily and per-caller caps on calls and on weighted cost. Daily caps survive restarts. | [budgets](docs/budgets.md) |
@@ -131,7 +148,7 @@ docker build -f Dockerfile.try -t mcp-guardrails-try . && docker run --rm mcp-gu
 | **Pinned tool definitions** | Tool definitions are pinned on first use. One that changes later (a "rug pull") is flagged or withheld until someone accepts the diff. | [pins](docs/pins.md) |
 | **Offline scanning** | `scan` checks a server's tool definitions before an agent sees them. No API key needed, and JSON output for CI. | [scan](docs/scan.md) |
 | **Argument scanning** | Finds internal-network URLs (SSRF), credential paths, `..` traversal and shell metacharacters. Logged by default; per tool, a hit can go to a human or be refused. | [argument scanning](docs/argument-scanning.md) |
-| **Secret redaction** | Replaces keys, tokens and passwords with markers in results, in the audit log and optionally in outgoing arguments. | [secret redaction](docs/secret-redaction.md) |
+| **Secret redaction** | Replaces recognised keys, tokens and passwords with markers in results, in the audit log and optionally in outgoing arguments. A secret in an unknown shape stays in plain text. | [secret redaction](docs/secret-redaction.md) |
 
 ### Deploy it in front of anything
 
@@ -140,7 +157,7 @@ docker build -f Dockerfile.try -t mcp-guardrails-try . && docker run --rm mcp-gu
 | **Any servers** | Any number of stdio and remote servers from one file, in the format your client already uses. `unwrap` restores the original byte for byte. | [servers](docs/servers.md) |
 | **Container isolation** | Runs a stdio server in Docker or Podman with only the folders you mount, no network by default and a read-only root. Opt-in. | [isolation](docs/isolation.md) |
 | **Transports** | stdio, or stateless Streamable HTTP (loopback by default, bearer token, Origin check). | [Streamable HTTP](docs/streamable-http.md) |
-| **OAuth** | Over HTTP, validates access tokens from your identity provider, so rules, budgets and the log know the caller. `auth login` signs in to remote servers that need it. | [OAuth](docs/oauth.md), [servers](docs/servers.md#logging-in-with-oauth) |
+| **OAuth** | Over HTTP, validates JWT access tokens from your identity provider, so rules, budgets and the log know the caller. `auth login` signs in to remote servers that need it. | [OAuth](docs/oauth.md), [servers](docs/servers.md#logging-in-with-oauth) |
 | **OpenTelemetry** | Opt-in spans and metrics over OTLP, with no argument values in any attribute. | [OpenTelemetry](docs/opentelemetry.md) |
 
 What it looks like to the agent when a rule fires:
@@ -217,16 +234,20 @@ not a filter that stops prompt injection. The
 [threat model](docs/threat-model.md) has the full version, with a pointer into
 the code for every mitigation.
 
+- **Only MCP calls through the proxy.** A client's built-in tools, such as a shell
+  or its own file reading, and servers not routed through it are neither checked
+  nor logged.
 - **Tools only.** Prompts, resources and a server's own `instructions` are not
   proxied, so a client behind the proxy does not see them.
   ([details](docs/protocol-compatibility.md#at-a-glance))
 - **Open by default.** Without a policy, or when no rule matches, a call goes
   through. A policy from `init` ends with a catch-all deny; add one to your own.
   ([details](docs/threat-model.md#smaller-sharp-edges))
-- **Scanners match patterns.** They look for known shapes in English. A
-  paraphrase, another language, an encoding or a look-alike character gets past
-  them, and images and audio are not scanned. By default a hit is labelled or
-  logged, not blocked. The policy on the next call is the stronger defence.
+- **Scanners match patterns.** The injection, argument and secret checks look for
+  known shapes, in English. A paraphrase, another language, an encoding or a
+  look-alike character gets past them, and images and audio are not scanned. By
+  default an injection or argument hit is labelled or logged, not blocked. The
+  policy on the next call is the stronger defence.
   ([scanner](docs/threat-model.md#the-scanner-is-a-label-not-a-filter),
   [arguments](docs/threat-model.md#argument-detectors-classify-they-do-not-contain))
 - **Each call is judged on its own.** No rule links a secret read in one call to
@@ -236,10 +257,12 @@ the code for every mitigation.
   ([details](docs/threat-model.md#a3-confused-or-over-eager-agent))
 - **Approval is only as good as the person and the client.** A client set to
   auto-accept turns every `require_approval` into `allow`, and
-  `on_timeout: allow` is fail-open by choice.
+  `on_timeout: allow` is fail-open by choice. The approver sees long values cut.
   ([details](docs/threat-model.md#approval-has-limits-of-its-own))
 - **Servers are not contained unless you contain them.** They run as you, with
   your files and network. Container and environment isolation are opt-in.
+  Annotations such as `readOnlyHint` are the server's own claim, so a rule that
+  allows by annotation trusts the server.
   ([details](docs/threat-model.md#what-a-downstream-server-can-still-do))
 - **Pins detect change, not malice.** A server that is hostile from its first
   start is pinned hostile.
@@ -266,7 +289,8 @@ the code for every mitigation.
 - **Budgets on tool calls,** per session, per day and per caller, with a cost per
   rule.
 - **Fence, don't just block.** A suspicious result reaches the model wrapped as
-  untrusted data with a warning, so a false positive does not break the work.
+  untrusted data with a warning, so a false positive usually costs a warning
+  rather than the result.
 - **Deterministic and offline by default.** Every check works without a network
   connection or an LLM.
 
@@ -275,7 +299,7 @@ Other projects may fit better, going by what their own READMEs describe
 
 | If you want | Look at |
 | --- | --- |
-| Control over all of an agent's network traffic, not only MCP, with signed receipts | [Pipelock](https://github.com/pipelab-org/pipelock) |
+| Checks on the network traffic you route through it, not only MCP, with signed receipts | [Pipelock](https://github.com/pipelab-org/pipelock) |
 | To run MCP servers in containers, on Kubernetes, with a registry | [ToolHive](https://github.com/stacklok/toolhive) |
 | One gateway for LLM, MCP and agent-to-agent traffic | [agentgateway](https://github.com/agentgateway/agentgateway) |
 | To scan the agents, MCP servers and skills on a machine | [Snyk Agent Scan](https://github.com/snyk/agent-scan) |
