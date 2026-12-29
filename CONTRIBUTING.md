@@ -9,7 +9,7 @@ Requirements:
 
 - .NET 10 SDK (the version in [`global.json`](global.json))
 - Node.js — only to run downstream MCP servers via `npx` during tests
-- Python 3 — only for `scripts/smoke.py`
+- Python 3 — only for the helper scripts in `scripts/`, such as the end-to-end test
 
 ```bash
 git config core.hooksPath .githooks   # once per clone - see below

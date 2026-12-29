@@ -118,7 +118,8 @@ filesystem pack or the scanner for example, you need
 ```bash
 dotnet build --configuration Release
 python3 scripts/record_demo.py demo.cast
-agg --theme github-dark --idle-time-limit 10 demo.cast docs/images/demo.gif
+agg --theme github-dark --idle-time-limit 10 --last-frame-duration 6 \
+    demo.cast docs/images/demo.gif
 ```
 
 The smoke test reads `vendor-email.md` through a proxy running a policy from
