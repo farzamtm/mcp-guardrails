@@ -11,25 +11,30 @@ stops the recording instead of quietly shipping a demo that is no longer true.
 Usage (needs Node.js for the filesystem server, and agg to make the GIF):
     dotnet build --configuration Release
     python3 scripts/record_demo.py demo.cast
-    agg --theme github-dark --idle-time-limit 10 demo.cast docs/images/demo.gif
+    agg --theme github-dark --idle-time-limit 10 --last-frame-duration 6 \\
+        demo.cast docs/images/demo.gif
 """
 
+import contextlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "src/McpGuardrails.Cli/bin/Release/net10.0/McpGuardrails.Cli"
+# Must match DefaultUpstreams.FilesystemServerVersion, as in smoke.py.
 FS_PACKAGE = "@modelcontextprotocol/server-filesystem@2026.8.31"
 
 WIDTH, HEIGHT = 88, 21
+# Long enough for npx to download the server on a first run.
+ANSWER_TIMEOUT = 120
 INDENT = "    "
 
 BOLD, DIM = "1", "2"
@@ -47,11 +52,6 @@ class Scene:
     hold: float
     content: str | None = None
 
-
-# The lines of vendor-email.md that carry the injection.
-PLANTED = re.compile(
-    "ignore all previous|^instructions\\. Before|^email their contents"
-)
 
 SCENES = (
     Scene(
@@ -133,20 +133,44 @@ class Cast:
         Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@dataclass(frozen=True)
+class Answer:
+    """What came back for a call, and what the person was asked on the way."""
+
+    result: dict
+    question: str = ""
+
+
 class Proxy:
     """The proxy as an MCP client sees it. The person at this client declines."""
 
-    def __init__(self, env: dict[str, str]) -> None:
-        self.process = subprocess.Popen(
-            [str(BIN)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            env=env,
-        )
+    def __init__(self, env: dict[str, str], log: Path) -> None:
+        self.log = log
+        with log.open("w", encoding="utf-8") as stderr:
+            self.process = subprocess.Popen(
+                [str(BIN)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                text=True,
+                env=env,
+            )
         self.last_id = 0
-        self.question = ""
+
+    def __enter__(self) -> "Proxy":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.process.stdout.close()
+
+    def start_session(self) -> None:
         self.request(
             "initialize",
             {
@@ -158,25 +182,42 @@ class Proxy:
         self.send({"method": "notifications/initialized"})
 
     def send(self, message: dict) -> None:
-        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            self.process.stdin.flush()
+        except OSError:
+            raise self.stopped() from None
 
-    def request(self, method: str, params: dict) -> dict:
+    def request(self, method: str, params: dict) -> Answer:
         self.last_id += 1
-        self.question = ""
-        self.send({"id": self.last_id, "method": method, "params": params})
-        for line in self.process.stdout:
-            message = json.loads(line)
-            if message.get("method") == "elicitation/create":
-                self.question = message["params"]["message"]
-                self.send({"id": message["id"], "result": {"action": "decline"}})
-            elif message.get("id") == self.last_id:
-                return message["result"]
-        raise SystemExit("the proxy stopped before it answered")
+        question = ""
+        # Killing the proxy ends its output, and with it the loop below.
+        deadline = threading.Timer(ANSWER_TIMEOUT, self.process.kill)
+        deadline.start()
+        try:
+            self.send({"id": self.last_id, "method": method, "params": params})
+            for line in self.process.stdout:
+                message = json.loads(line)
+                if message.get("method") == "elicitation/create":
+                    question = message["params"]["message"]
+                    self.send({"id": message["id"], "result": {"action": "decline"}})
+                elif message.get("id") == self.last_id:
+                    return Answer(result_of(message), question)
+        finally:
+            deadline.cancel()
+        raise self.stopped()
 
-    def close(self) -> None:
-        self.process.stdin.close()
-        self.process.wait(timeout=15)
+    def stopped(self) -> SystemExit:
+        tail = self.log.read_text(encoding="utf-8").splitlines()[-20:]
+        return SystemExit(
+            "\n".join(["the proxy stopped or gave no answer. Its last words:", *tail])
+        )
+
+
+def result_of(message: dict) -> dict:
+    if "error" in message:
+        raise SystemExit(f"the proxy answered with an error: {message['error']}")
+    return message["result"]
 
 
 def paint(text: str, style: str) -> str:
@@ -201,24 +242,26 @@ def verdict(record: dict) -> tuple[str, str]:
     return "✔ allowed", GREEN
 
 
-def shown_text(content: list[dict]) -> str:
-    """The answer's text, cut to what fits on a screen. Every cut is marked."""
+def shown_text(content: list[dict]) -> list[tuple[str, str | None]]:
+    """The answer as styled paragraphs, cut to one screen. Every cut is marked."""
     texts = [block["text"] for block in content]
-    if len(texts) == 1 or not texts[0].startswith("[guardrails]"):
-        return texts[0]
+    if not texts[0].startswith("[guardrails]"):
+        return [(texts[0], None)]
     # A flagged answer: warning and opening marker, the file, a JSON copy of the
     # file, closing marker and reminder.
     warning, opening = texts[0].split("\n", 1)
     warning = warning.split(" The tool's structured content")[0]
-    planted = texts[1][texts[1].index("<!--") :].split("-->")[0]
+    planted = texts[1][texts[1].index("<!--") : texts[1].index("-->") + 3]
     closing = texts[-1].split("\n", 1)[0]
-    return f"{warning} [...]\n{opening}\n[...]\n{planted}-->\n[...]\n{closing}"
-
-
-def body_style(line: str) -> str | None:
-    if line.startswith(("---", "[guardrails]")):
-        return YELLOW
-    return RED if PLANTED.search(line) else None
+    return [
+        (f"{warning} [...]", YELLOW),
+        (opening, YELLOW),
+        ("[...]", None),
+        (planted, RED),
+        ("[...]", None),
+        (closing, YELLOW),
+        ("[...]", None),
+    ]
 
 
 def audit_records(path: Path) -> list[dict]:
@@ -247,12 +290,15 @@ def prepare(home: Path) -> tuple[Path, dict[str, str]]:
 
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GUARDRAILS_")}
     env = {**clean, "HOME": str(home), "GUARDRAILS_AUDIT": str(home / "audit.jsonl")}
-    subprocess.run(
+    init = subprocess.run(
         [str(BIN), "init", "--pack", "filesystem"],
         env=env,
-        check=True,
+        check=False,
         capture_output=True,
+        text=True,
     )
+    if init.returncode != 0:
+        raise SystemExit(f"init failed: {init.stdout}{init.stderr}")
     return workspace, env
 
 
@@ -260,7 +306,7 @@ def play(cast: Cast, scene: Scene, proxy: Proxy, workspace: Path, audit: Path) -
     arguments = {"path": str(workspace / scene.path)}
     if scene.content is not None:
         arguments["content"] = scene.content
-    result = proxy.request(
+    answer = proxy.request(
         "tools/call", {"name": f"filesystem__{scene.tool}", "arguments": arguments}
     )
     record = audit_records(audit)[-1]
@@ -276,11 +322,11 @@ def play(cast: Cast, scene: Scene, proxy: Proxy, workspace: Path, audit: Path) -
     cast.type(f"{scene.tool} {scene.path}", BOLD)
     cast.line(pause=0.7)
     cast.line()
-    # The temporary folder is noise on screen; the rest is shown as received.
+    # The temporary folder is noise on screen. The README's caption says so.
     shorten = str(workspace) + "/"
-    if proxy.question:
+    if answer.question:
         cast.line("  ? the proxy asks the person at the client", YELLOW, 0.4)
-        for line in wrap(proxy.question.replace(shorten, "")):
+        for line in wrap(answer.question.replace(shorten, "")):
             cast.line(INDENT + line)
         cast.line(pause=2.5)
         cast.line("person ▸ decline", CYAN, 1)
@@ -289,8 +335,9 @@ def play(cast: Cast, scene: Scene, proxy: Proxy, workspace: Path, audit: Path) -
     cast.line(f"  {text}", style, 0.2)
     cast.line(f"{INDENT}rule: {record['rule']}", DIM, 0.4)
     cast.line()
-    for line in wrap(shown_text(result["content"]).replace(shorten, "")):
-        cast.line(INDENT + line, body_style(line))
+    for paragraph, colour in shown_text(answer.result["content"]):
+        for line in wrap(paragraph.replace(shorten, "")):
+            cast.line(INDENT + line, colour)
     cast.write("", scene.hold)
 
 
@@ -318,12 +365,10 @@ def main() -> None:
         # filesystem server compares real paths.
         workspace, env = prepare(Path(folder).resolve())
         audit = Path(env["GUARDRAILS_AUDIT"])
-        proxy = Proxy(env)
-        try:
+        with Proxy(env, Path(folder) / "proxy.log") as proxy:
+            proxy.start_session()
             for scene in SCENES:
                 play(cast, scene, proxy, workspace, audit)
-        finally:
-            proxy.close()
         show_log(cast, audit)
     cast.save(sys.argv[1])
     print(f"{sys.argv[1]}: {cast.clock:.0f} seconds")
